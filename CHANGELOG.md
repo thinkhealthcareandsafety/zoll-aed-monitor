@@ -2,6 +2,12 @@
 
 Newest first. Version numbers match `VERSION` in `aedmon.py` (shown at the bottom of the dashboard menu).
 
+## 4.14.0 (2026-12-07)
+- **Host AED Central in the cloud:** `deploy/install-server.sh` sets up a fresh Ubuntu/Debian server in one command (Python, git, Caddy with automatic HTTPS, `aed-central` service with watchdog, firewall with only SSH/80/443, daily backups, DNS check, `--dry-run`). `deploy/update-server.sh` updates and goes back if the new version does not answer. See *Host it in the cloud* in `docs/central-server.md`.
+- **Move the data:** `deploy\windows\export-data.cmd` packs the newest database backup with the pictures, clips and site photos into `aed-data.tgz`; `install-server.sh --restore` puts it on the new server (integrity-checked; existing data kept aside). Picture and clip paths are corrected on start when the data folder has moved (also from Windows paths).
+- **Move to a new server (no terminal on the Pi):** new administrator command *Move to a new server…* under Configuration > Commands. The Pi first checks that the new server accepts it, answers the old server, then saves the new address and continues there; if the new server does not know the cabinet, nothing changes and the reason is shown.
+- Tests: 5 more in `tests/test_central_ops.py`.
+
 ## 4.13.0 (2026-12-07)
 - **Update the Pi software from the platform:** cabinet Actions > *Update software* and *Go back to the previous software* (administrators), also for many cabinets under Configuration > Commands. The Pi uses its own updater (compile check, automatic rollback if the new version does not start). Each Pi's answer is shown on the cabinet's Device tab (*Recent commands*).
 - **Fix:** a Pi could repeat *Restart monitor* after restarting (the result was lost in the restart, so the command was delivered again). The Pi now remembers the commands it has run and keeps unsent results on disk over a restart.

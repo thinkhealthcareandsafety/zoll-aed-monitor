@@ -87,6 +87,51 @@ The server refuses logins and device calls that did not arrive over HTTPS (`X-Fo
 
 **Pi software from the platform:** cabinet page > Actions > **Update software** (administrators; or Configuration > Commands for many cabinets). The Pi runs its own updater (`git` fetch of `main`, compile check, switch), restarts, and goes back to the previous version by itself if the new one does not come up twice. *Go back to the previous software* undoes the last update. The answer of each Pi (new version, "already the newest", or why it could not update, for example files edited on the Pi) appears on the cabinet's Device tab under *Recent commands*. Commands are remembered on the Pi, so a restart never makes it run the same command twice. Pis older than 4.13.0 answer "unknown command": update those once by hand (`git pull`, restart).
 
+## Host it in the cloud (4.14.0)
+
+The server can run on a rented cloud server instead of a PC, so it is reachable from anywhere with a normal
+`https://` address, needs no PC left on and no Tailscale on the phones and laptops that open it.
+
+**What you need (you buy these, the software cannot):**
+1. A small Linux server: Ubuntu 24.04 (or 22.04, Debian 12), 1 CPU, 1–2 GB RAM, 25 GB disk is plenty for
+   dozens of cabinets. For example DigitalOcean, Hetzner, AWS Lightsail, Linode or an Indian provider.
+   Turn on the provider's automatic snapshots too.
+2. A domain or sub-domain, for example `aed.yourcompany.in`. In the domain's DNS add an **A record**
+   pointing to the server's IP address.
+
+**Install (on the new server, about 5 minutes):**
+```
+ssh root@SERVER-IP
+curl -fsSLO https://raw.githubusercontent.com/thinkhealthcareandsafety/aed-monitor/main/deploy/install-server.sh
+sudo bash install-server.sh --domain aed.yourcompany.in --admin you@yourcompany.in --org "Your organisation"
+```
+It installs Python, git and Caddy (free automatic HTTPS certificate), puts the program in `/opt/aed-central`,
+the settings in `/etc/aed-central/central_config.json` and the data in `/var/lib/aed-central`, starts the
+`aed-central` service (at boot, restarted on a crash, systemd watchdog), opens only SSH, 80 and 443 in the
+firewall and keeps daily database backups. It prints the first login. `--dry-run` shows the steps without
+changing anything; running it again keeps the existing settings and database.
+
+**Move your existing data from the PC instead of starting empty:**
+1. On the PC site: Administration > Platform > **Back up now**.
+2. On the PC double-click `deploy\windows\export-data.cmd`. It makes `aed-data.tgz` (database, pictures,
+   clips, site photos) in the aed-monitor folder. Copy it to the server:
+   `scp aed-data.tgz root@SERVER-IP:/root/`
+3. On the server: `sudo bash install-server.sh --domain aed.yourcompany.in --restore /root/aed-data.tgz`.
+   Log in with your usual account; cabinets, history and users are all there. The picture paths are
+   corrected automatically on the first start.
+
+**Switch the Pis over without touching them:** on the **old** (PC) site open Configuration > Commands,
+choose all cabinets and click **Move to a new server…**, then enter `https://aed.yourcompany.in`. Each Pi first
+checks that the new server knows it (so it is never left without a server), reports the result to the old
+one, saves the new address and continues on the new server. Keep the PC running until every cabinet shows
+the command as done and reports on the new site, then turn the PC off (and remove its auto-start with
+`deploy\windows\install-autostart.cmd remove` as administrator). Reports that reach the PC after
+the backup in step 1 stay on the PC; do the move soon after the backup.
+
+**Afterwards:** update with `sudo bash /opt/aed-central/deploy/update-server.sh` (goes back by itself if the
+new version does not start), log with `journalctl -u aed-central -f`, e-mail alerts by filling `smtp` in
+`/etc/aed-central/central_config.json` and `sudo systemctl restart aed-central`.
+
 ## Dashboard, site pages, pictures and live sensors (4.11.0)
 
 * **Dashboard** `GET /api/dashboard?hours=`: counts, alerts by severity, hourly fleet trends, site roll-up, sensor health, expiry list, events. Sensor health counts, per kind, cabinets that are ok / warning / critical / unknown; offline or never-reported cabinets are unknown. The call button is only known while a cabinet is pushing live data.

@@ -187,6 +187,7 @@ class CentralAgent:
     def __init__(self, mon, transport=None, clock=time.time, mono=time.monotonic, state_dir=None, version=""):
         self.mon, self.clock, self.mono, self.version = mon, clock, mono, version
         c = mon.cfg.get("central", {})
+        self.transport_factory = Transport
         self.transport = transport or Transport(c["url"], c["apikey"])
         self.dir = state_dir or mon.data_dir
         os.makedirs(os.path.join(self.dir, "central_clips"), exist_ok=True)
@@ -491,6 +492,33 @@ class CentralAgent:
         self.restart_timer.daemon = True
         self.restart_timer.start()
 
+    def _change_server(self, cmd):
+        """Move this cabinet to another AED Central (same database copied there, so the same key works).
+        The new server is tried first; only if it accepts this cabinet's key is the address changed.
+        The answer goes to the old server (where the command came from) before the switch."""
+        url = str((cmd.get("args") or {}).get("url", "")).strip().rstrip("/")
+        new = self.transport_factory(url, self.mon.cfg["central"]["apikey"])     # refuses anything but https://
+        if url == self.transport.url:
+            return "already reporting to " + url
+        try:
+            code, _ = new.post("/api/v1/device/poll", {"config_version": self.state["config_version"], "sent_at": self.now(),
+                                                       "command_results": []})
+        except TransportError as e:
+            raise RuntimeError("could not reach the new server: %s" % e)
+        if code != 200:
+            raise RuntimeError("the new server did not accept this cabinet (HTTP %s); is the database copied there?" % code)
+        msg = "now reporting to " + url
+        try:                                           # tell the old server before leaving it
+            self.transport.post("/api/v1/device/poll", {"config_version": self.state["config_version"], "sent_at": self.now(),
+                                                        "command_results": [{"id": cmd.get("id"), "ok": True, "result": msg}]})
+        except TransportError:
+            pass
+        self.mon.update_config({"central": {"url": url}})
+        self.transport = new
+        self.answered_elsewhere = True                 # the answer already went to the old server
+        log.info("central: moved to %s", url)
+        return msg
+
     def run_command(self, cmd):
         t, ok, msg = cmd.get("type"), True, "ok"
         cid = cmd.get("id")
@@ -526,6 +554,8 @@ class CentralAgent:
                 else:
                     msg = "updated to %s; restarting (goes back by itself if it does not start)" % done_to
                     restart = True
+            elif t == "change_server":
+                msg = self._change_server(cmd)
             elif t == "rollback_software":
                 msg = "back to %s; restarting" % self.mon.updater.undo()
                 restart = True
@@ -535,7 +565,9 @@ class CentralAgent:
             log.exception("central command %s", t)
             ok, msg = False, str(e)[:200]
             restart = False
-        self.results.append({"id": cmd.get("id"), "ok": ok, "result": msg})
+        if not getattr(self, "answered_elsewhere", False):
+            self.results.append({"id": cmd.get("id"), "ok": ok, "result": msg})
+        self.answered_elsewhere = False
         if restart:                                   # only after the result is recorded, so it survives the restart
             self._restart_after()
 

@@ -159,7 +159,7 @@ async function viewMaintenance(p) {
 
 // ---- device
 const CMD_WORD = { sync_now: "Report now", take_snapshot: "Take a picture", record_clip: "Record a clip", send_test_alert: "Test alert", restart_monitor: "Restart",
-  update_software: "Update software", rollback_software: "Go back to previous software" };
+  update_software: "Update software", rollback_software: "Go back to previous software", change_server: "Move to a new server" };
 const CMD_STATE = { pending: ["info", "Waiting"], delivered: ["info", "Sent to the cabinet"], done: ["ok", "Done"], failed: ["critical", "Failed"], expired: ["offline", "Expired"] };
 async function commandLog() {
   const r = await api("GET", "/api/commands?cabinet_id=" + ID);

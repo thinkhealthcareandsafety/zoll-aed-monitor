@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import VERSION, alerts, backup, live, notify, retention, security
 from .api import App, CLIP_LIMIT, IMAGE_LIMIT, JSON_LIMIT, SNAP_LIMIT
-from .db import Database
+from .db import Database, relocate_files
 
 log = logging.getLogger("central")
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -197,6 +197,9 @@ def main(argv=None):
         return
     if not db.one("SELECT 1 FROM organisations"):
         sys.exit("No organisation yet. Run:  python3 aedcentral.py --init --org \"Name\" --admin you@example.com")
+    moved = relocate_files(db, cfg["data_dir"])
+    if moved:
+        log.info("data folder moved: %d picture and clip paths updated", moved)
     app = App(db, cfg["data_dir"], cfg)
     Scheduler(db, cfg["smtp"], cfg["data_dir"], cfg["backup_hours"], cfg["backup_keep"]).start()
     srv = ThreadingHTTPServer((cfg["host"], cfg["port"]), make_handler(app))

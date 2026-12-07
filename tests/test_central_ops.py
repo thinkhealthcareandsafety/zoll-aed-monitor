@@ -166,3 +166,85 @@ class RemoteSoftwareTests(AgentCase):
         self.agent.run_command({"id": 11, "type": "restart_monitor"})       # delivered again before the result arrived
         self.assertEqual(self.mon.restarted, 1)
         self.assertEqual(self.agent.results[-1]["result"], "already done")
+
+
+class MoveServerTests(AgentCase):
+    """Moving cabinets to a new (cloud) server whose database is a copy of the old one."""
+
+    def new_server(self, copy=True):
+        import json
+        from central.api import App
+        from central.db import Database
+        path = os.path.join(self.tmp.name, "new.db")
+        if copy:
+            dst = sqlite3.connect(path)
+            self.db.conn.backup(dst)
+            dst.close()
+        db2 = Database(path)
+        app2 = App(db2, self.tmp.name, {"allow_insecure": True})
+        case, calls = self, []
+
+        class T:
+            url = "https://cloud.test"
+
+            def __init__(self, url, key):
+                self.url, self.key = url, key
+
+            def post(self, p, obj=None, raw=None, **kw):
+                body = raw if raw is not None else json.dumps(obj).encode()
+                code, h, out = app2.handle("POST", p, {"Authorization": "Bearer " + self.key}, body, "3.3.3.3", case.t)
+                calls.append(p)
+                return code, json.loads(out)
+        self.agent.transport_factory = T
+        self.tr.url = "https://x.test"
+        return db2, calls
+
+    def test_cabinet_moves_only_when_the_new_server_knows_it(self):
+        db2, calls = self.new_server(copy=True)
+        self.api("POST", "/api/commands", {"type": "change_server", "args": {"url": "https://cloud.test/"}, "targets": {"cabinets": [self.cab]}})
+        self.agent.poll()
+        row = self.db.one("SELECT state,result FROM commands WHERE type='change_server'")
+        self.assertEqual((row["state"], row["result"]), ("done", "now reporting to https://cloud.test"))   # answer reached the old server
+        self.assertEqual(self.mon.cfg["central"]["url"], "https://cloud.test")
+        self.assertEqual(db2.one("SELECT COUNT(*) n FROM commands WHERE state='done'")["n"], 0)          # nothing wrongly marked on the new one
+        n = len(calls)
+        self.agent.poll()
+        self.assertEqual(len(calls), n + 1)                                                              # now talks to the new server
+        db2.conn.close()
+
+    def test_unknown_cabinet_on_new_server_keeps_the_old_address(self):
+        db2, _ = self.new_server(copy=False)                                                             # empty database there
+        self.api("POST", "/api/commands", {"type": "change_server", "args": {"url": "https://cloud.test"}, "targets": {"cabinets": [self.cab]}})
+        self.agent.poll()
+        self.assertEqual(self.mon.cfg["central"]["url"], "https://x.test")
+        self.agent.poll()
+        row = self.db.one("SELECT state,result FROM commands WHERE type='change_server'")
+        self.assertEqual(row["state"], "failed")
+        self.assertIn("did not accept", row["result"])
+        db2.conn.close()
+
+    def test_address_is_checked_and_admin_only(self):
+        self.add_user("o@a.test", "operator")
+        body = {"type": "change_server", "args": {"url": "https://cloud.test"}, "targets": {"cabinets": [self.cab]}}
+        self.api("POST", "/api/commands", body, as_user="o@a.test", expect=403)
+        for bad in ("http://cloud.test", "https://cloud.test/path", "ftp://x", "", "https://bad host"):
+            self.api("POST", "/api/commands", dict(body, args={"url": bad}), expect=400)
+
+
+class RelocateTests(CentralCase):
+    def test_paths_from_a_windows_pc_are_found_in_the_new_data_folder(self):
+        from central.db import relocate_files
+        cab = self.make_cabinet()
+        rel = os.path.join(self.tmp.name, "snapshots", "1", str(cab))
+        os.makedirs(rel)
+        with open(os.path.join(rel, "a.jpg"), "wb") as f:
+            f.write(b"\xff\xd8\xff")
+        self.db.run("INSERT INTO snapshots(org_id,cabinet_id,name,ts,tag,device_event_id,size,path,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (self.org, cab, "a.jpg", T0, "", None, 3, "C:\\Users\\X Y\\aed-monitor\\central_data\\snapshots\\1\\%d\\a.jpg" % cab, T0))
+        self.db.run("INSERT INTO snapshots(org_id,cabinet_id,name,ts,tag,device_event_id,size,path,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (self.org, cab, "gone.jpg", T0, "", None, 3, "C:\\old\\snapshots\\1\\%d\\gone.jpg" % cab, T0))
+        self.assertEqual(relocate_files(self.db, self.tmp.name), 1)
+        paths = [r["path"] for r in self.db.q("SELECT path FROM snapshots ORDER BY name")]
+        self.assertEqual(paths[0], os.path.join(rel, "a.jpg"))
+        self.assertTrue(paths[1].startswith("C:\\old"))                      # missing file: left alone
+        self.assertEqual(relocate_files(self.db, self.tmp.name), 0)          # nothing more to do

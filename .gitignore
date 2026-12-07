@@ -20,3 +20,4 @@ CREDENTIALS*
 central_data/
 central_config.json
 deploy/windows/python-path.txt
+aed-data.tgz

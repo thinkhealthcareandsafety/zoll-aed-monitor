@@ -251,3 +251,25 @@ def audit(db, org_id, actor, action, target_type="", target_id=None, before=None
            (org_id, now or time.time(), actor, user_id, action, target_type, target_id,
             json.dumps(before, sort_keys=True) if before is not None else None,
             json.dumps(after, sort_keys=True) if after is not None else None, ip))
+
+
+FILE_TABLES = (("snapshots", "snapshots"), ("clips", "clips"), ("site_images", "site_images"))
+
+
+def relocate_files(db, data_dir):
+    """Stored file paths are absolute. After the data folder moved (another folder, or Windows to Linux), point them
+    at the same file under the current data folder. Only rows whose file is missing are touched. Returns the count."""
+    fixed = 0
+    for table, folder in FILE_TABLES:
+        for r in db.q("SELECT rowid AS rid, path FROM %s" % table):
+            if os.path.isfile(r["path"]):
+                continue
+            p = r["path"].replace("\\", "/")
+            i = p.rfind("/%s/" % folder)
+            if i < 0:
+                continue
+            new = os.path.join(data_dir, *p[i + 1:].split("/"))
+            if os.path.isfile(new):
+                db.run("UPDATE %s SET path=? WHERE rowid=?" % table, (new, r["rid"]))
+                fixed += 1
+    return fixed

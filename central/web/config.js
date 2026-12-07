@@ -159,7 +159,16 @@ function viewCommands(p) {
       h("input", { type: "checkbox", onchange: (e) => (e.target.checked ? picks.add(c.id) : picks.delete(c.id)) }), c.site + " / " + c.name, " ", connBadge(c.connection)))))), { sub: "Commands wait up to 24 hours for a cabinet that is offline." }),
   block("2. Send a command", h("div", { class: "card" }, h("div", { class: "toolbar" }, send("take_snapshot", {}, "Take a picture"), send("record_clip", { seconds: 30 }, "Record 30 s clip"),
     send("sync_now", {}, "Report now"), send("send_test_alert", {}, "Send test alert"),
-    can("admin") ? send("update_software", {}, "Update software") : null, can("admin") ? send("restart_monitor", {}, "Restart monitor") : null),
+    can("admin") ? send("update_software", {}, "Update software") : null, can("admin") ? send("restart_monitor", {}, "Restart monitor") : null,
+    can("admin") ? h("button", { type: "button", onclick: guard(null, async () => {
+      const targets = { cabinets: [...picks] }; if (groupSel.value) targets.group_id = Number(groupSel.value); if (siteSel.value) targets.site_id = Number(siteSel.value);
+      if (!picks.size && !groupSel.value && !siteSel.value) throw new Error("Choose at least one cabinet, a group or a site.");
+      const url = await promptDlg("Move to a new server", "Address of the new AED Central", { placeholder: "https://aed.example.com", ok: "Move cabinets", required: true,
+        hint: "Copy this server's data to the new server first. Each cabinet checks that the new server knows it before it switches; if not, it stays here and says why." });
+      if (!url) return;
+      const r = await api("POST", "/api/commands", { type: "change_server", args: { url: url.trim() }, targets });
+      toast("Move sent to " + r.cabinets.length + " cabinet(s). Their answers appear on each cabinet's Device tab here.");
+    }) }, "Move to a new server…") : null),
     can("admin") ? h("p", { class: "small mut" }, "Update software: each cabinet downloads the newest version, restarts once, and goes back by itself if the new version does not start. The answer of each cabinet is on its Device tab.") : null)));
 }
 

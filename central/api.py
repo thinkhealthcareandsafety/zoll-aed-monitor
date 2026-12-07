@@ -25,7 +25,8 @@ RAW_BODY = {"dev_clip", "dev_snapshot", "site_image_put", "dev_live_picture"}   
 SNAP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{4,80}\.jpg$")
 IMG_MIME = {b"\xff\xd8\xff": ("image/jpeg", ".jpg"), b"\x89PNG": ("image/png", ".png")}
 COMMANDS = {"sync_now": "operator", "take_snapshot": "operator", "record_clip": "operator",
-            "send_test_alert": "operator", "restart_monitor": "admin", "update_software": "admin", "rollback_software": "admin"}
+            "send_test_alert": "operator", "restart_monitor": "admin", "update_software": "admin", "rollback_software": "admin",
+            "change_server": "admin"}
 COMMAND_TTL = 24 * 3600
 DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})?$")
 
@@ -553,6 +554,10 @@ class App:
             sec = args.get("seconds", 30)
             need(isinstance(sec, (int, float)) and not isinstance(sec, bool) and 5 <= sec <= 300, "seconds must be 5 to 300.")
             args = {"seconds": sec}
+        elif t == "change_server":
+            url = str(args.get("url", "")).strip().rstrip("/")
+            need(re.match(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?$", url), "The new address must look like https://aed.example.com")
+            args = {"url": url}
         else:
             args = {}
         tg = d.get("targets") or {}
