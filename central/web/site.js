@@ -41,13 +41,25 @@ function contacts() {
 }
 
 function viewOverview(p) {
-  const s = D.site;
+  const s = D.site, placed = s.lat != null && s.lon != null;
   p.append(D.alerts.length ? block("Open alerts", table(["Severity", "Cabinet", "Alert", "Opened"], D.alerts.map((a) => [badge(SEV(a.severity), LEVEL_WORD[SEV(a.severity)]),
-    h("a", { href: "/cabinet?id=" + a.cabinet_id }, a.cabinet), h("div", {}, h("strong", {}, a.title), h("div", { class: "small mut" }, a.detail)), fmtTime(a.opened_at)])), { side: h("a", { href: "/alerts" }, "All alerts →") }) : null,
+    h("a", { href: "/cabinet?id=" + a.cabinet_id }, a.cabinet), h("div", {}, h("strong", {}, a.title), h("div", { class: "small mut" }, a.detail)), fmtTime(a.opened_at)])), { side: h("a", { href: "/alerts" }, "All alerts →") }) : "",
     h("div", { class: "grid two" },
-      block("Details", h("div", { class: "card" }, h("dl", { class: "kv" }, [["Address", s.address || "–"], ["Time zone", s.timezone], ["Notes", s.notes || "–"]].map(([k, v]) => [h("dt", {}, k), h("dd", { class: k === "Notes" ? "pre" : "" }, v)])))),
+      block("Details", h("div", { class: "card" + (placed ? " flush" : "") }, placed ? h("div", { class: "sitemap", id: "sitemap", role: "img", "aria-label": "Map showing where " + s.name + " is" }) : null,
+        h("dl", { class: "kv" + (placed ? " padded" : "") }, [["Address", s.address || "–"], ["Time zone", s.timezone],
+          ["Map position", placed ? h("a", { href: "https://www.openstreetmap.org/?mlat=" + s.lat + "&mlon=" + s.lon + "#map=17/" + s.lat + "/" + s.lon, target: "_blank", rel: "noopener" }, s.lat + ", " + s.lon) : (can("admin") ? h("a", { href: "/config#sites" }, "Add one in Configuration") : "–")],
+          ["Notes", s.notes || "–"]].map(([k, v]) => [h("dt", {}, k), h("dd", { class: k === "Notes" ? "pre" : "" }, v)])))),
       contacts()),
     h("div", { class: "grid two" }, imageBox("photo", "Site photo"), imageBox("floorplan", "Floor plan")));
+  const el = $("#sitemap");
+  if (el && typeof L !== "undefined") {
+    const m = L.map(el, { scrollWheelZoom: false, zoomControl: true }).setView([s.lat, s.lon], 16);
+    m.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin",
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(m);
+    const worst = D.cabinets.reduce((w, c) => { const r = { critical: 3, warning: 2, ok: 1 }; const hc = cabHealth(c); return (r[hc] || 0) > (r[w] || 0) ? hc : w; }, "unknown");
+    L.marker([s.lat, s.lon], { title: s.name, keyboard: false, icon: L.divIcon({ className: "mk mk-" + (worst === "offline" ? "critical" : worst), iconSize: [22, 22] }) }).addTo(m);
+  }
 }
 function viewCabinets(p) {
   p.append(D.cabinets.length ? table(["Cabinet", "State", "AED status", "Connection", "Pads", "Battery", ""], D.cabinets.map((c) => [

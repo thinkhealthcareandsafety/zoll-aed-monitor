@@ -794,7 +794,7 @@ class App:
                            "WHERE a.org_id=? AND a.state!='resolved' AND a.cabinet_id IN (%s) ORDER BY a.opened_at DESC LIMIT 50"
                            % ",".join("?" * len(ids)), [org] + ids)
         imgs = {r["kind"]: r["updated_at"] for r in self.db.q("SELECT kind,updated_at FROM site_images WHERE site_id=?", (s["id"],))}
-        return {"now": now, "site": {k: s[k] for k in ("id", "name", "address", "timezone", "notes")},
+        return {"now": now, "site": {k: s[k] for k in ("id", "name", "address", "timezone", "notes", "lat", "lon")},
                 "contacts": jloads(s["contacts_json"], []), "images": imgs, "cabinets": cabs,
                 "alerts": [dict(a) for a in al], "events": dashboard.recent_events(self.db, org, ids, 20),
                 "trends": dashboard.trends(self.db, org, ids, now, self._clamp_hours(ctx)),

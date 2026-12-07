@@ -7,6 +7,7 @@ Newest first. Version numbers match `VERSION` in `aedmon.py` (shown at the botto
 - **Map on the Overview:** every site with a map position is a pin coloured by its state (pulsing when it needs attention); click it for the cabinets, alerts and a link to the site. Map tiles come from OpenStreetMap through Leaflet 1.9.4 (bundled in `central/web/vendor`, BSD-2 licence); the security policy allows images from `tile.openstreetmap.org` only.
 - **Site map position:** new *Map position (latitude, longitude)* field when adding or editing a site (paste the numbers copied from Google Maps). Stored in the new `sites.lat` / `sites.lon` columns (added automatically on start).
 - **Refreshed look:** rounder cards, cards and charts animate in when a page opens, cards lift on hover, smoother theme changes. Motion is switched off for people who ask their system for reduced motion.
+- **Site page:** a small map of the site with its pin above the details, and a *Map position* row (opens OpenStreetMap). Fix: the word "null" no longer appears above *Details* when a site has no open alerts.
 - Tests: 2 more in `tests/test_central_api.py`.
 
 ## 4.14.0 (2026-12-07)

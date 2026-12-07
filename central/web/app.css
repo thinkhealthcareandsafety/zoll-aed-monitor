@@ -407,3 +407,5 @@ body.rail .navlink[aria-current=page]::before{left:-12px}
 @keyframes ping{0%{transform:scale(1);opacity:.6}100%{transform:scale(2.8);opacity:0}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important}}
 .gap{height:var(--s6)}
+.sitemap{height:220px;width:100%;border-bottom:1px solid var(--border);z-index:0}
+.kv.padded{padding:var(--s5)}
