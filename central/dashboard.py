@@ -113,8 +113,8 @@ def alert_counts(db, org, cab_ids):
 
 def site_rollup(db, org, cabs):
     sites = {}
-    for r in db.q("SELECT id,name FROM sites WHERE org_id=? ORDER BY name", (org,)):
-        sites[r["id"]] = {"id": r["id"], "name": r["name"], "cabinets": 0, "online": 0, "late": 0, "offline": 0, "pending": 0,
+    for r in db.q("SELECT id,name,address,lat,lon FROM sites WHERE org_id=? ORDER BY name", (org,)):
+        sites[r["id"]] = {"id": r["id"], "name": r["name"], "address": r["address"], "lat": r["lat"], "lon": r["lon"], "cabinets": 0, "online": 0, "late": 0, "offline": 0, "pending": 0,
                           "problem": 0, "ready": 0, "open_alerts": 0, "temp_max": None, "health": "unknown"}
     for c in cabs:
         s = sites[c["site_id"]]

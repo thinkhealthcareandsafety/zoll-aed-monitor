@@ -62,12 +62,21 @@ const input = (id, val, type) => h("input", { id, type: type || "text", value: v
 // ---- sites
 function editSite(site) {
   const name = input("s_name", site && site.name), addr = input("s_addr", site && site.address), tz = input("s_tz", site ? site.timezone : "UTC"), notes = h("textarea", { id: "s_notes" }, site ? site.notes || "" : "");
+  const pos = input("s_pos", site && site.lat != null ? site.lat + ", " + site.lon : "");
+  pos.setAttribute("placeholder", "18.5204, 73.8567"); pos.setAttribute("inputmode", "decimal");
   const cf = configForm(site ? site.config : {}, ORG ? ORG.default_config : {});
   openDialog({ title: site ? "Edit site" : "Add site", wide: true, body: h("div", {},
-    h("div", { class: "form two" }, field("s_name", "Name", name), field("s_addr", "Address", addr), field("s_tz", "Time zone", tz, "For example Asia/Kolkata or Europe/London."), field("s_notes", "Notes", notes)),
+    h("div", { class: "form two" }, field("s_name", "Name", name), field("s_addr", "Address", addr), field("s_tz", "Time zone", tz, "For example Asia/Kolkata or Europe/London."),
+      field("s_pos", "Map position (latitude, longitude)", pos, "In Google Maps, right-click the building and click the numbers to copy them. Leave empty to keep the site off the map."), field("s_notes", "Notes", notes)),
     h("details", { class: "more" }, h("summary", {}, "Device settings for every cabinet at this site"), cf.el)),
   actions: [{ label: "Cancel" }, { label: site ? "Save site" : "Add site", kind: "primary", onClick: async () => {
-    const body = { name: name.value, address: addr.value, timezone: tz.value, notes: notes.value, config: cf.value() };
+    const body = { name: name.value, address: addr.value, timezone: tz.value, notes: notes.value, config: cf.value(), lat: null, lon: null };
+    const pv = pos.value.trim();
+    if (pv) {
+      const m = pv.match(/^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/);
+      if (!m) { pos.focus(); throw new Error("Write the map position as two numbers, for example 18.5204, 73.8567."); }
+      body.lat = Number(m[1]); body.lon = Number(m[2]);
+    }
     if (site) await api("PUT", "/api/sites/" + site.id, body); else await api("POST", "/api/sites", body);
     toast("Site saved."); await show(); } }] });
 }

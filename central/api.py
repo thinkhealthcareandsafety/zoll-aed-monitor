@@ -15,7 +15,7 @@ STATIC = {"/": "index.html", "/fleet": "fleet.html", "/site": "site.html", "/liv
           "/alerts": "alerts.html", "/admin": "admin.html"}
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
         ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2"}
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; "
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self'; font-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 JSON_LIMIT = 1_000_000
 CLIP_LIMIT = 25_000_000
@@ -346,7 +346,7 @@ class App:
     def sites(self, ctx, d):
         rows = self.db.q("SELECT s.*, (SELECT COUNT(*) FROM cabinets c WHERE c.site_id=s.id) AS cabinets FROM sites s "
                          "WHERE org_id=? ORDER BY name", (ctx["user"]["org_id"],))
-        return {"sites": [{**{k: r[k] for k in ("id", "name", "address", "timezone", "notes", "cabinets")},
+        return {"sites": [{**{k: r[k] for k in ("id", "name", "address", "timezone", "notes", "cabinets", "lat", "lon")},
                            "config": jloads(r["config_json"]), "contacts": jloads(r["contacts_json"], [])} for r in rows]}
 
     @staticmethod
@@ -358,6 +358,14 @@ class App:
                 out[k] = d[k].strip()[:n]
         if "name" in out:
             need(out["name"], "A site needs a name.")
+        if "lat" in d or "lon" in d:                    # map position: both numbers, or both null to clear it
+            lat, lon = d.get("lat"), d.get("lon")
+            if lat is None and lon is None:
+                out["lat"] = out["lon"] = None
+            else:
+                ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (lat, lon))
+                need(ok and -90 <= lat <= 90 and -180 <= lon <= 180, "The map position needs a latitude (-90 to 90) and a longitude (-180 to 180).")
+                out["lat"], out["lon"] = round(float(lat), 6), round(float(lon), 6)
         if "contacts" in d:
             cs = d["contacts"]
             need(isinstance(cs, list) and len(cs) <= 20, "contacts must be a list of at most 20.")
@@ -380,10 +388,10 @@ class App:
         need(f.get("name"), "A site needs a name.")
         now = ctx["now"]
         try:
-            cur = self.db.run("INSERT INTO sites(org_id,name,address,timezone,notes,config_json,created_at,updated_at) "
-                              "VALUES(?,?,?,?,?,?,?,?)", (ctx["user"]["org_id"], f["name"], f.get("address", ""),
-                                                          f.get("timezone", "UTC"), f.get("notes", ""),
-                                                          f.get("config_json", "{}"), now, now))
+            cur = self.db.run("INSERT INTO sites(org_id,name,address,timezone,notes,config_json,lat,lon,created_at,updated_at) "
+                              "VALUES(?,?,?,?,?,?,?,?,?,?)", (ctx["user"]["org_id"], f["name"], f.get("address", ""),
+                                                              f.get("timezone", "UTC"), f.get("notes", ""),
+                                                              f.get("config_json", "{}"), f.get("lat"), f.get("lon"), now, now))
         except Exception as e:
             need("UNIQUE" not in str(e), "A site with this name exists.", 409)
             raise

@@ -28,6 +28,8 @@ const ICONS = {
   key: "M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4",
   image: "M3 3h18v18H3zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM21 15l-5-5L5 21", more: "M12 5h.01M12 12h.01M12 19h.01",
   pulse: "M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8zM3.5 12h5l1.5-3 3 6 1.5-3h6",
+  sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z", map: "M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14",
   stop: "M6 6h12v12H6z", play: "M6 4l14 8-14 8z", download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3", plus: "M12 5v14M5 12h14",
 };
 function icon(name, cls) {
@@ -36,10 +38,31 @@ function icon(name, cls) {
   const p = document.createElementNS(NS, "path"); p.setAttribute("d", ICONS[name] || ""); s.append(p);
   return s;
 }
-function logo(cls) {
-  return h("picture", {}, h("source", { srcset: "/static/img/logo-ondark.png", media: "(prefers-color-scheme: dark)" }),
-    h("img", { src: "/static/img/logo-onlight.png", alt: "Think Health", class: cls || "", width: "102", height: "30" }));
+// ---------------------------------------------------------------- light / dark theme (the choice is saved; theme.js applies it before paint)
+const THEME_KEY = "aedc.theme";
+const SYS_DARK = window.matchMedia("(prefers-color-scheme: dark)");
+const theme = () => document.documentElement.getAttribute("data-theme") || (SYS_DARK.matches ? "dark" : "light");
+const logoSrc = () => (theme() === "dark" ? "/static/img/logo-ondark.png" : "/static/img/logo-onlight.png");
+function syncTheme() {
+  document.querySelectorAll("img[data-logo]").forEach((i) => { i.src = logoSrc(); });
+  document.querySelectorAll(".themebtn").forEach((b) => b.setAttribute("aria-label", theme() === "dark" ? "Switch to light theme" : "Switch to dark theme"));
 }
+function setTheme(t) {
+  document.documentElement.setAttribute("data-theme", t);
+  try { localStorage.setItem(THEME_KEY, t); } catch (e) { /* not saved; still applies to this page */ }
+  syncTheme();
+}
+SYS_DARK.addEventListener("change", syncTheme);
+function themeButton() {
+  const b = h("button", { class: "iconbtn themebtn", type: "button", title: "Light or dark theme", onclick: () => setTheme(theme() === "dark" ? "light" : "dark") },
+    icon("moon", "ico-moon"), icon("sun", "ico-sun"));
+  b.setAttribute("aria-label", theme() === "dark" ? "Switch to light theme" : "Switch to dark theme");
+  return b;
+}
+function logo(cls) {
+  return h("img", { src: logoSrc(), alt: "Think Health", class: cls || "", width: "102", height: "30", "data-logo": true });
+}
+syncTheme();
 
 // ---------------------------------------------------------------- data
 async function api(method, path, body) {
@@ -210,6 +233,7 @@ function changePassword() {
 async function boot(page, needRole) {
   const me = await api("GET", "/api/me");
   S.me = me; S.csrf = me.csrf;
+  document.body.classList.add("anim"); setTimeout(() => document.body.classList.remove("anim"), 2500);
   const rank = { viewer: 1, operator: 2, admin: 3 };
   if (needRole && rank[me.role] < rank[needRole]) { location.href = "/"; throw new Error("role"); }
   const main = $("#main");
@@ -245,7 +269,7 @@ async function boot(page, needRole) {
     { label: "Log out", icon: "logout", danger: true, onClick: async () => { await api("POST", "/api/logout"); location.href = "/login"; } }]);
   um.classList.add("usermenu");
   const top = h("header", { class: "topbar" }, burger, h("a", { class: "brand", href: "/", "aria-label": "AED Central home" }, logo(), h("span", { class: "pname" }, "AED Central")),
-    h("span", { class: "grow" }), um);
+    h("span", { class: "grow" }), themeButton(), um);
   const content = h("div", { class: "content" });
   main.parentNode.insertBefore(content, main); content.append(main);
   document.body.prepend(top, side, h("div", { class: "backdrop", onclick: () => { document.body.classList.remove("drawer"); sync(); } }));

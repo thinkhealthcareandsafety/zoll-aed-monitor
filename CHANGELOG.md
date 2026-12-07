@@ -2,6 +2,13 @@
 
 Newest first. Version numbers match `VERSION` in `aedmon.py` (shown at the bottom of the dashboard menu).
 
+## Unreleased (AED Central web)
+- **Light and dark theme:** a sun/moon button in the top bar switches the whole platform; the choice is remembered in the browser (without a choice it follows the computer's setting). The logo, charts and map follow it.
+- **Map on the Overview:** every site with a map position is a pin coloured by its state (pulsing when it needs attention); click it for the cabinets, alerts and a link to the site. Map tiles come from OpenStreetMap through Leaflet 1.9.4 (bundled in `central/web/vendor`, BSD-2 licence); the security policy allows images from `tile.openstreetmap.org` only.
+- **Site map position:** new *Map position (latitude, longitude)* field when adding or editing a site (paste the numbers copied from Google Maps). Stored in the new `sites.lat` / `sites.lon` columns (added automatically on start).
+- **Refreshed look:** rounder cards, cards and charts animate in when a page opens, cards lift on hover, smoother theme changes. Motion is switched off for people who ask their system for reduced motion.
+- Tests: 2 more in `tests/test_central_api.py`.
+
 ## 4.14.0 (2026-12-07)
 - **Host AED Central in the cloud:** `deploy/install-server.sh` sets up a fresh Ubuntu/Debian server in one command (Python, git, Caddy with automatic HTTPS, `aed-central` service with watchdog, firewall with only SSH/80/443, daily backups, DNS check, `--dry-run`). `deploy/update-server.sh` updates and goes back if the new version does not answer. See *Host it in the cloud* in `docs/central-server.md`.
 - **Move the data:** `deploy\windows\export-data.cmd` packs the newest database backup with the pictures, clips and site photos into `aed-data.tgz`; `install-server.sh --restore` puts it on the new server (integrity-checked; existing data kept aside). Picture and clip paths are corrected on start when the data folder has moved (also from Windows paths).

@@ -154,7 +154,9 @@ CREATE TABLE IF NOT EXISTS call_contacts(      -- central call list (Phase 2d); 
 V2_COLUMNS = [("sites", "contacts_json", "TEXT NOT NULL DEFAULT '[]'"),
               ("events", "snapshot", "TEXT NOT NULL DEFAULT ''"),
               ("cabinet_state", "audio_listening", "INTEGER"),
-              ("alerts", "false_alarm", "INTEGER NOT NULL DEFAULT 0")]
+              ("alerts", "false_alarm", "INTEGER NOT NULL DEFAULT 0"),
+              ("sites", "lat", "REAL"),                  # map position (WGS84), both NULL when not set
+              ("sites", "lon", "REAL")]
 
 
 class Database:

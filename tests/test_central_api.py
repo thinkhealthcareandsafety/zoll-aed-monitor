@@ -184,3 +184,21 @@ class ApiTests(CentralCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SiteMapPositionTest(CentralCase):
+    def test_map_position_is_saved_listed_and_cleared(self):
+        sid = self.api("POST", "/api/sites", {"name": "TH Office", "lat": 18.5204, "lon": 73.8567})["id"]
+        site = [s for s in self.api("GET", "/api/sites")["sites"] if s["id"] == sid][0]
+        self.assertEqual((site["lat"], site["lon"]), (18.5204, 73.8567))
+        self.make_cabinet("Cab 1", site="TH Office")
+        rolled = [s for s in self.api("GET", "/api/dashboard")["sites"] if s["id"] == sid][0]
+        self.assertEqual((rolled["lat"], rolled["lon"]), (18.5204, 73.8567))
+        self.api("PUT", "/api/sites/%d" % sid, {"lat": None, "lon": None})
+        site = [s for s in self.api("GET", "/api/sites")["sites"] if s["id"] == sid][0]
+        self.assertIsNone(site["lat"])
+
+    def test_bad_map_positions_are_refused(self):
+        sid = self.api("POST", "/api/sites", {"name": "HQ"})["id"]
+        for bad in ({"lat": 91, "lon": 10}, {"lat": 10, "lon": 181}, {"lat": 10}, {"lat": "18", "lon": "73"}, {"lat": True, "lon": 1}):
+            self.api("PUT", "/api/sites/%d" % sid, bad, expect=400)

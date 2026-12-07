@@ -15,6 +15,53 @@ function kpis() {
     kpi("Open alerts", a.critical + a.warning, a.critical ? "critical" : a.warning ? "warning" : "ok", a.critical + " critical · " + a.warning + " warning"));
 }
 
+// ---- map of sites (OpenStreetMap tiles through Leaflet; a site appears once it has a map position)
+let MAP = null, MARKERS = null;
+const MAPHEALTH = { ok: "Normal", warning: "Warning", critical: "Critical", unknown: "Not reporting yet" };
+const placedSites = () => D.sites.filter((s) => s.lat != null && s.lon != null);
+const plural = (n, w) => n + " " + w + (n === 1 ? "" : "s");
+function mapBlock() {
+  const placed = placedSites(), missing = D.sites.length - placed.length;
+  const legend = h("div", { class: "legend" }, [["ok", "Normal"], ["warning", "Warning"], ["critical", "Critical"], ["unknown", "Not reporting"]].map(([k, t]) =>
+    h("span", {}, h("span", { class: "ldot " + k, "aria-hidden": "true" }), t)));
+  const card = h("section", { class: "card mapcard", "aria-labelledby": "maph" }, h("div", { class: "maphead" }, h("h2", { id: "maph" }, "Map"), legend));
+  const addLink = can("admin") ? h("a", { href: "/config#sites" }, "Add map positions in Configuration") : null;
+  if (!placed.length) {
+    card.append(h("div", { class: "mapempty" }, h("p", {}, D.sites.length ? "No site has a map position yet." : "No sites yet."),
+      addLink || h("p", { class: "small" }, "An administrator can add map positions under Configuration.")));
+    return card;
+  }
+  card.append(h("div", { class: "amap", id: "amap", role: "region", "aria-label": "Map of " + plural(placed.length, "site") + ". The same information is in the tables below." }));
+  if (missing) card.append(h("div", { class: "mapnote" }, plural(missing, "site") + " not on the map yet. ", addLink));
+  return card;
+}
+function sitePopup(s) {
+  return h("div", { class: "mpop" }, h("h3", {}, s.name), s.address ? h("p", {}, s.address) : null,
+    h("div", { class: "badges" }, badge(s.health, MAPHEALTH[s.health] || "Unknown")),
+    h("p", {}, plural(s.cabinets, "cabinet") + " · " + s.online + " online · " + plural(s.open_alerts, "open alert")),
+    h("a", { class: "btn sm primary", href: "/site?id=" + s.id }, "Open site"));
+}
+function drawMap() {
+  const el = $("#amap");
+  if (!el || typeof L === "undefined") return;
+  const placed = placedSites(), first = !MAP;
+  if (first) {
+    MAP = L.map(el, { scrollWheelZoom: false, worldCopyJump: true });
+    MAP.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin",
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(MAP);
+    MARKERS = L.layerGroup().addTo(MAP);
+    if (window.ResizeObserver) new ResizeObserver(() => MAP.invalidateSize()).observe(el);
+  }
+  MARKERS.clearLayers();
+  placed.forEach((s) => MARKERS.addLayer(L.marker([s.lat, s.lon], { title: s.name + ": " + (MAPHEALTH[s.health] || "Unknown"), riseOnHover: true,
+    icon: L.divIcon({ className: "mk mk-" + s.health, iconSize: [22, 22] }) }).bindPopup(() => sitePopup(s))));
+  if (first) {
+    if (placed.length === 1) MAP.setView([placed[0].lat, placed[0].lon], 15);
+    else MAP.fitBounds(placed.map((s) => [s.lat, s.lon]), { padding: [40, 40], maxZoom: 15 });
+  }
+}
+
 // ---- view 1: cabinet status
 function statusBars() {
   const cabs = FL.cabinets, n = cabs.length, by = { ok: 0, warning: 0, critical: 0, offline: 0, unknown: 0 };
@@ -117,11 +164,15 @@ async function load() {
   await boot("dashboard");
   await load();
   TABS = tabbar([["status", "Cabinet status"], ["trends", "Site trends"], ["activity", "User activity"]], show, { label: "Overview views" });
-  clear($("#main")).append(pageHead("Overview", { sub: "Updated " + fmtTime(D.now) }), h("div", { id: "kpis" }, kpis()), TABS.el, tabpanel("x"));
+  clear($("#main")).append(pageHead("Overview", { sub: "Updated " + fmtTime(D.now) }), h("div", { id: "kpis" }, kpis()), mapBlock(), h("div", { class: "gap" }), TABS.el, tabpanel("x"));
   $("#panel").setAttribute("aria-labelledby", "tab-" + TABS.current());
+  drawMap();
   await show();
   setInterval(async () => {
-    if (document.hidden || TABS.current() !== "status") return;
-    try { await load(); clear($("#kpis")).append(kpis()); $(".pagehead .sub").textContent = "Updated " + fmtTime(D.now); await show(); } catch (e) { /* try again next minute */ }
+    if (document.hidden) return;
+    try {
+      await load(); clear($("#kpis")).append(kpis()); drawMap(); $(".pagehead .sub").textContent = "Updated " + fmtTime(D.now);
+      if (TABS.current() === "status") await show();
+    } catch (e) { /* try again next minute */ }
   }, 60000);
 })().catch((e) => { if (e.message !== "login" && e.message !== "role") clear($("#main")).append(h("div", { class: "msg err", role: "alert" }, e.message)); });
