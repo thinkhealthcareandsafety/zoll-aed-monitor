@@ -27,9 +27,18 @@ def load_config(path):
     if path and os.path.exists(path):
         with open(path) as f:
             cfg.update(json.load(f))
-    for env, key in (("AEDC_HOST", "host"), ("AEDC_PORT", "port"), ("AEDC_DATA", "data_dir")):
-        if os.environ.get(env):
-            cfg[key] = int(os.environ[env]) if key == "port" else os.environ[env]
+    env = os.environ
+    if env.get("PORT") and not env.get("AEDC_PORT"):        # hosting platforms such as Render give the port in PORT
+        cfg["port"], cfg["host"] = int(env["PORT"]), env.get("AEDC_HOST", "0.0.0.0")
+    for name, key in (("AEDC_HOST", "host"), ("AEDC_PORT", "port"), ("AEDC_DATA", "data_dir")):
+        if env.get(name):
+            cfg[key] = int(env[name]) if key == "port" else env[name]
+    smtp = dict(cfg.get("smtp") or {})                      # e-mail settings can come from the platform's secret variables
+    for name, key in (("AEDC_SMTP_HOST", "host"), ("AEDC_SMTP_PORT", "port"), ("AEDC_SMTP_USER", "user"),
+                      ("AEDC_SMTP_PASSWORD", "password"), ("AEDC_SMTP_FROM", "from")):
+        if env.get(name):
+            smtp[key] = int(env[name]) if key == "port" else env[name]
+    cfg["smtp"] = smtp
     return cfg
 
 
@@ -186,6 +195,7 @@ def main(argv=None):
     if args.insecure_dev:
         cfg["allow_insecure"] = True
     os.makedirs(cfg["data_dir"], exist_ok=True)
+    backup.restore_pending(cfg["data_dir"])
     db = Database(os.path.join(cfg["data_dir"], "central.db"))
     if args.init:
         if not args.admin:
@@ -195,6 +205,14 @@ def main(argv=None):
         _, pw = init_org(db, args.org, args.admin)
         print("Organisation created.\n  Login:    %s\n  Password: %s\nChange it after the first login." % (args.admin, pw))
         return
+    if not db.one("SELECT 1 FROM organisations") and os.environ.get("AEDC_ADMIN_EMAIL"):
+        # hosts without a shell (Render): the first administrator comes from the settings; set
+        # AEDC_ADMIN_PASSWORD (12+ characters), or a generated password is written once to the log
+        if 0 < len(os.environ.get("AEDC_ADMIN_PASSWORD", "")) < security.MIN_PASSWORD:
+            sys.exit("AEDC_ADMIN_PASSWORD must have at least %d characters" % security.MIN_PASSWORD)
+        _, pw = init_org(db, os.environ.get("AEDC_ORG") or args.org, os.environ["AEDC_ADMIN_EMAIL"], os.environ.get("AEDC_ADMIN_PASSWORD") or None)
+        log.warning("first organisation created; administrator %s%s", os.environ["AEDC_ADMIN_EMAIL"],
+                    "" if os.environ.get("AEDC_ADMIN_PASSWORD") else ", password " + pw + " (change it after logging in)")
     if not db.one("SELECT 1 FROM organisations"):
         sys.exit("No organisation yet. Run:  python3 aedcentral.py --init --org \"Name\" --admin you@example.com")
     moved = relocate_files(db, cfg["data_dir"])

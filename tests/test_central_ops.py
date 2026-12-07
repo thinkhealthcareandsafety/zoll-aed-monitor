@@ -248,3 +248,58 @@ class RelocateTests(CentralCase):
         self.assertEqual(paths[0], os.path.join(rel, "a.jpg"))
         self.assertTrue(paths[1].startswith("C:\\old"))                      # missing file: left alone
         self.assertEqual(relocate_files(self.db, self.tmp.name), 0)          # nothing more to do
+
+
+class HostedTests(CentralCase):
+    """Hosting without a shell (Render): settings from environment variables, restore on start."""
+
+    def archive(self, files):
+        import io
+        import tarfile
+        path = os.path.join(self.tmp.name, "restore.tgz")
+        with tarfile.open(path, "w:gz") as t:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+        return path
+
+    def test_platform_port_and_mail_settings_from_environment(self):
+        from unittest import mock
+        from central.app import load_config
+        env = {"PORT": "10000", "AEDC_DATA": "/var/data", "AEDC_SMTP_HOST": "smtp.example.com", "AEDC_SMTP_PORT": "465",
+               "AEDC_SMTP_PASSWORD": "pw"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            cfg = load_config(None)
+        self.assertEqual((cfg["host"], cfg["port"], cfg["data_dir"]), ("0.0.0.0", 10000, "/var/data"))
+        self.assertEqual(cfg["smtp"], {"host": "smtp.example.com", "port": 465, "password": "pw"})
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(load_config(None)["host"], "127.0.0.1")
+
+    def test_restore_on_start_replaces_the_data_and_keeps_the_old(self):
+        d = os.path.join(self.tmp.name, "data")
+        os.makedirs(os.path.join(d, "snapshots"))
+        open(os.path.join(d, "central.db"), "w").write("old")
+        self.make_cabinet("Lobby")
+        newdb = backup.make(self.db, self.tmp.name, T0)
+        src = self.archive({"central.db": open(newdb, "rb").read(), "snapshots/1/a.jpg": b"jpg"})
+        os.replace(src, os.path.join(d, "restore.tgz"))
+        old = backup.restore_pending(d, T0)
+        self.assertTrue(os.path.isfile(os.path.join(d, "snapshots/1/a.jpg")))
+        self.assertEqual(open(os.path.join(old, "central.db")).read(), "old")
+        c = sqlite3.connect(os.path.join(d, "central.db"))
+        self.assertEqual(c.execute("SELECT name FROM cabinets").fetchone()[0], "Lobby")
+        c.close()
+        self.assertFalse(os.path.exists(os.path.join(d, "restore.tgz")))
+        self.assertIsNone(backup.restore_pending(d))          # nothing more to do on the next start
+
+    def test_bad_archive_keeps_the_current_data(self):
+        d = os.path.join(self.tmp.name, "data")
+        os.makedirs(d)
+        open(os.path.join(d, "central.db"), "w").write("current")
+        for files in ({"notes.txt": b"x"}, {"../evil.db": b"x", "central.db": b"x"}, {"central.db": b"not a database"}):
+            os.replace(self.archive(files), os.path.join(d, "restore.tgz"))
+            self.assertIsNone(backup.restore_pending(d))
+            self.assertEqual(open(os.path.join(d, "central.db")).read(), "current")
+            self.assertFalse(os.path.exists(os.path.join(d, "restore.tgz")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "evil.db")))

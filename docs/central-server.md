@@ -132,6 +132,51 @@ the backup in step 1 stay on the PC; do the move soon after the backup.
 new version does not start), log with `journalctl -u aed-central -f`, e-mail alerts by filling `smtp` in
 `/etc/aed-central/central_config.json` and `sudo systemctl restart aed-central`.
 
+## Host it on Render (4.14.0)
+
+Render's paid plan fits: a **web service** keeps the server running all the time (offline checks, alerts,
+backups) and a **persistent disk** keeps the database and pictures over restarts and deploys. Render gives the
+HTTPS certificate and can use your own domain. The repository has a ready blueprint, `render.yaml`
+(Singapore region, Starter instance, 5 GB disk at `/var/data`, health check `/healthz`).
+
+**Not a fit, for comparison:** Vercel (no always-running process, no disk, 4.5 MB upload limit) and MongoDB
+Atlas (the server's database is SQLite; moving to MongoDB would mean rewriting it).
+
+**Set up (about 10 minutes, nothing to install):**
+1. Render dashboard > **New > Blueprint** > connect the GitHub repository `aed-monitor` > it reads `render.yaml`.
+2. Fill the variables it asks for:
+   - `AEDC_ORG`: your organisation's name; `AEDC_ADMIN_EMAIL` and `AEDC_ADMIN_PASSWORD` (12+ characters):
+     the first administrator. Used only on the very first start, while the disk is empty.
+   - `AEDC_SMTP_HOST`, `AEDC_SMTP_USER`, `AEDC_SMTP_PASSWORD`, `AEDC_SMTP_FROM`: for e-mail alerts
+     (optional, port 587 with STARTTLS; set `AEDC_SMTP_PORT` for another port). Leave empty to skip.
+3. **Apply.** After the first deploy open the `https://aed-central-xxxx.onrender.com` address it shows and log in.
+4. Your own address (optional): service > Settings > **Custom Domains** > add `aed.yourcompany.in`, then add
+   the CNAME record Render shows at your domain's DNS. Render issues the certificate by itself.
+
+**Bring the data from the PC (optional, instead of starting empty):**
+1. On the PC site: Administration > Platform > **Back up now**, then double-click
+   `deploy\windows\export-data.cmd`. It makes `aed-data.tgz`.
+2. Add your SSH key in Render (Account settings > SSH Public Keys), then from the aed-monitor folder on the PC
+   copy the file onto the disk under the name `restore.tgz` (the exact command, with your service's SSH address,
+   is on the service's **Connect > SSH** tab):
+   `scp aed-data.tgz SERVICE-ID@ssh.singapore.render.com:/var/data/restore.tgz`
+3. Service > **Manual Deploy > Restart service.** On start the server checks the file, puts its data in place
+   (the data that was there is kept in `/var/data/before-restore-<time>`), corrects the picture paths and
+   renames the file `restored-<time>.tgz`. A damaged file is renamed `restore-failed-<time>.tgz` and nothing
+   changes; the log says why. Log in with your usual account.
+
+**Switch the Pis over:** on the old (PC) site, Configuration > Commands > all cabinets > **Move to a new
+server…** > your Render address (as for any new server, see *Host it in the cloud* above). Keep the PC running
+until every cabinet reports on Render.
+
+**Good to know:**
+- `autoDeploy` is off: deploy new versions on purpose with **Manual Deploy > Deploy latest commit**. A deploy or
+  restart stops the server for a short time (a disk can be used by one instance only); the Pis keep their
+  reports and send them afterwards.
+- Render also snapshots the disk daily; the server's own backups are in `/var/data/backups`.
+- Logs: the service's **Logs** tab. A Render **Shell** (`/var/data`) is there for inspection.
+- Free instances cannot have a disk: keep a paid instance type.
+
 ## Dashboard, site pages, pictures and live sensors (4.11.0)
 
 * **Dashboard** `GET /api/dashboard?hours=`: counts, alerts by severity, hourly fleet trends, site roll-up, sensor health, expiry list, events. Sensor health counts, per kind, cabinets that are ok / warning / critical / unknown; offline or never-reported cabinets are unknown. The call button is only known while a cabinet is pushing live data.

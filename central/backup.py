@@ -65,3 +65,60 @@ def last(db):
 def due(db, now, every=86400):
     t = last(db)
     return t is None or now - t >= every
+
+
+RESTORE_NAME = "restore.tgz"
+
+
+def restore_pending(data_dir, now=None):
+    """If <data_dir>/restore.tgz exists (made by deploy/windows/export-data.cmd), put its contents in place
+    of the current data before the database is opened. The old data goes to <data_dir>/before-restore-<time>/,
+    the archive is renamed restored-<time>.tgz. Used on hosts without a shell, e.g. Render: upload the file, restart.
+    Returns the folder the old data was moved to, or None when there was nothing to restore."""
+    import shutil
+    import tarfile
+    src = os.path.join(data_dir, RESTORE_NAME)
+    if not os.path.isfile(src):
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now or time.time()))
+    stage = os.path.join(data_dir, ".restore-" + stamp)
+    try:
+        with tarfile.open(src, "r:gz") as t:
+            members = []
+            for m in t.getmembers():
+                name = os.path.normpath(m.name)
+                if name.startswith(("..", "/")) or os.path.isabs(name) or not (m.isfile() or m.isdir()):
+                    raise ValueError("unsafe entry in the archive: %s" % m.name)
+                members.append(m)
+            if hasattr(tarfile, "data_filter"):
+                t.extractall(stage, members=members, filter="data")
+            else:
+                t.extractall(stage, members=members)
+        db = os.path.join(stage, "central.db")
+        if not os.path.isfile(db):
+            raise ValueError("the archive has no central.db")
+        c = sqlite3.connect(db)
+        try:
+            ok = c.execute("PRAGMA integrity_check").fetchone()[0]
+        finally:
+            c.close()
+        if ok != "ok":
+            raise ValueError("central.db in the archive is damaged")
+    except Exception as e:
+        shutil.rmtree(stage, ignore_errors=True)
+        bad = os.path.join(data_dir, "restore-failed-%s.tgz" % stamp)
+        os.replace(src, bad)
+        log.error("restore not done (%s); the file was renamed %s and the current data kept", e, os.path.basename(bad))
+        return None
+    old = os.path.join(data_dir, "before-restore-" + stamp)
+    os.makedirs(old)
+    keep = {RESTORE_NAME, os.path.basename(stage), os.path.basename(old), "lost+found"}
+    for name in os.listdir(data_dir):
+        if name not in keep and not name.startswith(("before-restore-", "restored-", "restore-failed-")):
+            shutil.move(os.path.join(data_dir, name), os.path.join(old, name))
+    for name in os.listdir(stage):
+        shutil.move(os.path.join(stage, name), os.path.join(data_dir, name))
+    os.rmdir(stage)
+    os.replace(src, os.path.join(data_dir, "restored-%s.tgz" % stamp))
+    log.info("restored the data from %s; the previous data is in %s", RESTORE_NAME, old)
+    return old

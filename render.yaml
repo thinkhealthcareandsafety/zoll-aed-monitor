@@ -1,0 +1,36 @@
+# Render blueprint for AED Central (needs a paid instance type: the database lives on a persistent disk).
+# Render dashboard > New > Blueprint > pick this repository. Then fill the variables marked sync: false.
+# See "Host it on Render" in docs/central-server.md.
+services:
+  - type: web
+    name: aed-central
+    runtime: python
+    plan: starter
+    region: singapore
+    buildCommand: python3 -m compileall -q central aedcentral.py
+    startCommand: python3 aedcentral.py
+    healthCheckPath: /healthz
+    autoDeploy: false            # deploy on purpose (Manual Deploy): each deploy restarts the server for a few seconds
+    disk:
+      name: aed-data
+      mountPath: /var/data
+      sizeGB: 5
+    envVars:
+      - key: AEDC_DATA
+        value: /var/data
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: AEDC_ORG
+        sync: false              # your organisation's name (first start only)
+      - key: AEDC_ADMIN_EMAIL
+        sync: false              # first administrator's e-mail (first start only)
+      - key: AEDC_ADMIN_PASSWORD
+        sync: false              # first administrator's password, 12+ characters; change it after logging in
+      - key: AEDC_SMTP_HOST      # optional: e-mail alerts
+        sync: false
+      - key: AEDC_SMTP_USER
+        sync: false
+      - key: AEDC_SMTP_PASSWORD
+        sync: false
+      - key: AEDC_SMTP_FROM
+        sync: false

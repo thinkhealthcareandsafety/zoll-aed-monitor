@@ -31,5 +31,6 @@ echo Done: %OUT%
 echo Database from the backup %NEWEST%
 echo.
 echo Copy it to the new server, for example:
-echo   scp "%OUT%" root@YOUR-SERVER-IP:/root/
+echo   own server:  scp "%OUT%" root@YOUR-SERVER-IP:/root/
+echo   Render:      scp "%OUT%" SERVICE-ID@ssh.singapore.render.com:/var/data/restore.tgz  then restart the service
 pause
