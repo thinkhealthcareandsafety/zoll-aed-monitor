@@ -1,0 +1,501 @@
+"""Pi side of the central platform (standard library only).
+
+What it does, once enabled in aedmon_config.json ("central"):
+  * every report_minutes (default 30, on the wall clock) it sends one report: AED status, readings, beeps, events
+  * the microphone listener and the status-light detector in aedmon.py are NOT touched: they run all the time
+  * it records short evidence clips (JPEG frames in a zip) from the live camera picture: every 30 minutes for
+    2 minutes, and on triggers (beeps, loud noise, door opened, AED status becoming a problem); see capture_policy.py
+  * urgent changes (status turns bad or recovers, door opens) are pushed at once, not at the next slot
+  * everything goes through a disk buffer (data/central_outbox.db): offline Pis keep their reports and send them,
+    oldest first, when the network is back; the server ignores duplicates, so retries are safe
+  * it applies the configuration the platform sends and runs the few allowed commands
+
+Enrol a Pi once:  python3 aedmon.py --enroll https://central.example.com --token aede_...
+"""
+import io
+import json
+import logging
+import os
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
+
+import capture_policy as cp
+
+log = logging.getLogger("aedmon.central")
+
+MIN_VALID_CLOCK = 1_700_000_000        # before NTP has set the clock the Pi may think it is 1970
+BATCH = 20
+URGENT_GAP = 120                        # seconds between urgent pushes
+MAX_OUTBOX_REPORTS = 3000               # about 60 days at 30 minutes; the oldest are dropped first
+MAX_OUTBOX_CLIP_BYTES = 150_000_000
+SAFE_STATUS_OK = {"READY", "STARTING", "FINDING"}
+LEVEL_BAD = {"warning", "critical"}
+
+DEFAULT_REMOTE = {
+    "report_minutes": 30, "command_poll_seconds": 0,
+    "capture": {"schedule": {"enabled": True, "interval_minutes": 30, "duration_seconds": 120, "offset_minutes": 0, "fps": 1.0},
+                "triggers": {"beep": {"enabled": True, "min_beeps": 1, "window_seconds": 120, "clip_seconds": 30},
+                             "loud_noise": {"enabled": False, "rms_threshold": 4000, "clip_seconds": 30},
+                             "door_open": {"enabled": True, "clip_seconds": 30},
+                             "status_problem": {"enabled": True, "clip_seconds": 30}},
+                "cooldown_seconds": 300, "max_clips_per_day": 120, "fps": 1.0},
+    "monitor": {},                       # only settings the platform sets explicitly; local calibration is kept otherwise
+}
+# remote name -> (section, key) in aedmon_config.json; only these can be changed from the platform
+MONITOR_MAP = {"audio_snr": ("audio", "snr"), "audio_min_rms": ("audio", "min_rms"),
+               "audio_beeps_for_alert": ("audio", "beeps_for_alert"),
+               "door_open_alert_minutes": ("door", "open_alert_minutes"),
+               "climate_temp_high_warn": ("climate", "temp_high_warn"), "climate_temp_low_warn": ("climate", "temp_low_warn")}
+
+
+class TransportError(Exception):
+    def __init__(self, msg, code=None):
+        super().__init__(msg)
+        self.code = code
+
+
+class Transport:
+    """HTTPS to the platform with the device key. Plain http:// is refused except for localhost (bench tests)."""
+
+    def __init__(self, url, key, timeout=25):
+        self.url, self.key, self.timeout = url.rstrip("/"), key, timeout
+        host = urllib.parse.urlsplit(self.url).hostname or ""
+        if not self.url.startswith("https://") and host not in ("localhost", "127.0.0.1", "::1"):
+            raise ValueError("central.url must start with https://")
+
+    def post(self, path, obj=None, raw=None):
+        data = raw if raw is not None else json.dumps(obj).encode()
+        req = urllib.request.Request(self.url + path, data, {
+            "Content-Type": "application/zip" if raw is not None else "application/json",
+            "Authorization": "Bearer " + self.key, "User-Agent": "aedmon"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return r.status, json.loads(r.read().decode() or "{}")
+        except urllib.error.HTTPError as e:
+            try:
+                body = json.loads(e.read().decode() or "{}")
+            except ValueError:
+                body = {}
+            return e.code, body
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise TransportError(str(e))
+
+
+class Outbox:
+    """Reports and clips waiting to be uploaded. Survives power cuts (SQLite, WAL)."""
+
+    def __init__(self, path):
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=10)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.lock = threading.Lock()
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, report_id TEXT UNIQUE, period_end REAL, body TEXT);
+            CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY, clip_id TEXT UNIQUE, path TEXT, size INTEGER, meta TEXT);
+        """)
+
+    def _q(self, sql, a=(), fetch=False):
+        with self.lock:
+            cur = self.db.execute(sql, a)
+            self.db.commit()
+            return cur.fetchall() if fetch else cur.rowcount
+
+    def put_report(self, rep):
+        self._q("INSERT OR IGNORE INTO reports(report_id,period_end,body) VALUES(?,?,?)",
+                (rep["report_id"], rep["period_end"], json.dumps(rep)))
+        n = self._q("SELECT COUNT(*) FROM reports", fetch=True)[0][0]
+        if n > MAX_OUTBOX_REPORTS:
+            self._q("DELETE FROM reports WHERE id IN (SELECT id FROM reports ORDER BY id LIMIT ?)", (n - MAX_OUTBOX_REPORTS,))
+
+    def reports(self, limit=BATCH):
+        return [json.loads(r[0]) for r in self._q("SELECT body FROM reports ORDER BY period_end, id LIMIT ?", (limit,), True)]
+
+    def drop_reports(self, ids):
+        for i in ids:
+            self._q("DELETE FROM reports WHERE report_id=?", (i,))
+
+    def count_reports(self):
+        return self._q("SELECT COUNT(*) FROM reports", fetch=True)[0][0]
+
+    def put_clip(self, clip_id, path, meta):
+        self._q("INSERT OR IGNORE INTO clips(clip_id,path,size,meta) VALUES(?,?,?,?)",
+                (clip_id, path, os.path.getsize(path), json.dumps(meta)))
+        while True:                                  # keep the disk bounded: oldest clips go first
+            rows = self._q("SELECT id,path,size FROM clips ORDER BY id", fetch=True)
+            if sum(r[2] for r in rows) <= MAX_OUTBOX_CLIP_BYTES or len(rows) <= 1:
+                break
+            self.drop_clip(rows[0][1])
+
+    def next_clip(self):
+        r = self._q("SELECT clip_id,path,meta FROM clips ORDER BY id LIMIT 1", fetch=True)
+        return (r[0][0], r[0][1], json.loads(r[0][2])) if r else None
+
+    def drop_clip(self, path):
+        self._q("DELETE FROM clips WHERE path=?", (path,))
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    def count_clips(self):
+        return self._q("SELECT COUNT(*) FROM clips", fetch=True)[0][0]
+
+
+def _merge(base, over):
+    out = json.loads(json.dumps(base))
+    for k, v in (over or {}).items():
+        if k == "monitor" and isinstance(v, dict):
+            out[k] = dict(v)
+        elif isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        elif k in out:
+            out[k] = v
+    return out
+
+
+class CentralAgent:
+    def __init__(self, mon, transport=None, clock=time.time, mono=time.monotonic, state_dir=None, version=""):
+        self.mon, self.clock, self.mono, self.version = mon, clock, mono, version
+        c = mon.cfg.get("central", {})
+        self.transport = transport or Transport(c["url"], c["apikey"])
+        self.dir = state_dir or mon.data_dir
+        os.makedirs(os.path.join(self.dir, "central_clips"), exist_ok=True)
+        self.outbox = Outbox(os.path.join(self.dir, "central_outbox.db"))
+        self.state_path = os.path.join(self.dir, "central_state.json")
+        self.state = {"cursor": 0.0, "event_id": 0, "slot": -1, "config": DEFAULT_REMOTE, "config_version": 0}
+        try:
+            with open(self.state_path) as f:
+                self.state.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+        self.cfg = _merge(DEFAULT_REMOTE, self.state["config"])
+        self.gate = cp.TriggerGate(self.cfg["capture"])
+        self.watch = cp.TriggerWatcher()
+        self.offset = 0.0                       # server time minus our clock, learnt from answers
+        self.fail, self.retry_at, self.last_ok = 0, 0.0, 0.0
+        self.sync_requested = False
+        self.results = []                       # command results waiting to go back
+        self.rec = None                         # (thread, until, reason)
+        self.rec_lock = threading.Lock()
+        self.last_urgent, self.prev_status, self.prev_door, self.urgent_pending = -1e9, None, None, False
+        self.last_poll = 0.0
+        self.jitter = int(uuid.uuid5(uuid.NAMESPACE_URL, c.get("apikey", "") or "x").int % 90)   # spreads the fleet
+
+    # ---------------------------------------------------------------- time
+    def now(self):
+        return self.clock() + self.offset
+
+    def clock_ok(self):
+        return self.clock() > MIN_VALID_CLOCK
+
+    def save_state(self):
+        tmp = self.state_path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.state, f)
+        os.replace(tmp, self.state_path)
+
+    # ---------------------------------------------------------------- reports
+    def slot(self, now):
+        step = self.cfg["report_minutes"] * 60
+        return int((now - self.jitter) // step)
+
+    def report_due(self, now):
+        return self.slot(now) > self.state["slot"]
+
+    def _rows(self, sql, a=()):
+        return self.mon.store._run(sql, a, fetch=True) or []
+
+    def build_report(self, now, urgent=False):
+        m, st = self.mon, self.state
+        start = st["cursor"] or now - self.cfg["report_minutes"] * 60
+        mins = self._rows("SELECT status FROM minutes WHERE ts>=? AND ts<?", (start, now))
+        ready = (sum(1 for r in mins if r[0] == "READY") / len(mins)) if mins else None
+        cl = self._rows("SELECT AVG(t_avg),MIN(t_min),MAX(t_max),AVG(h_avg),MAX(h_max) FROM climate WHERE ts>=? AND ts<?", (start, now))
+        cl = cl[0] if cl and cl[0][0] is not None else (None,) * 5
+        sy = self._rows("SELECT MAX(temp),AVG(mon_cpu),AVG(mem),AVG(wifi) FROM sysmin WHERE ts>=? AND ts<?", (start, now))
+        sy = sy[0] if sy else (None,) * 4
+        beeps = self._rows("SELECT COUNT(*) FROM beeplog WHERE ts>=? AND ts<?", (start, now))[0][0]
+        evs = self._rows("SELECT id,ts,level,status,message FROM events WHERE id>? ORDER BY id LIMIT 200", (st["event_id"],))
+        site = m.cfg.get("site", {})
+        door = (getattr(m, "door", {}) or {}).get("state")
+        rnd = lambda v, n=1: None if v is None else round(v, n)
+        rep = {
+            "report_id": "r-%d-%s" % (int(now), uuid.uuid4().hex[:8]),
+            "period_start": start, "period_end": now, "sent_at": now, "urgent": urgent, "fw_version": self.version,
+            "config_version": st["config_version"], "status": m.status, "detail": (m.detail or "")[:300],
+            "ready_share": rnd(ready, 3), "door": door if door in ("open", "closed") else None,
+            "climate": {"t_avg": rnd(cl[0]), "t_min": rnd(cl[1]), "t_max": rnd(cl[2]), "h_avg": rnd(cl[3]), "h_max": rnd(cl[4])},
+            "system": {"cpu_temp": rnd(sy[0]), "cpu": rnd(sy[1]), "mem": rnd(sy[2]), "wifi": rnd(sy[3])},
+            "audio": {"listening": bool(m.cfg.get("audio", {}).get("enabled")), "beeps": beeps, "rms": rnd(getattr(m, "audio_rms", None))},
+            "expiry": {"pads": site.get("pads_expiry", ""), "battery": site.get("battery_expiry", "")},
+            "events": [{"id": e[0], "ts": e[1], "level": e[2], "code": (e[3] or "")[:32], "message": e[4] or ""} for e in evs],
+            "command_results": self.results,
+        }
+        self.results = []                      # they travel inside this report (which is buffered on disk)
+        if evs:
+            st["event_id"] = evs[-1][0]
+        st["cursor"] = now
+        return rep
+
+    def enqueue_report(self, now, urgent=False):
+        rep = self.build_report(now, urgent)
+        self.outbox.put_report(rep)            # first on disk ...
+        self.save_state()                      # ... then the cursor moves, so a crash cannot lose a period
+        return rep
+
+    # ---------------------------------------------------------------- upload
+    def flush(self, now):
+        """Send what is waiting, oldest first. Returns True when the outbox is empty afterwards."""
+        if self.mono() < self.retry_at:
+            return False
+        try:
+            while True:
+                batch = self.outbox.reports(BATCH)
+                if not batch:
+                    break
+                for r in batch:
+                    r["sent_at"] = self.now()
+                    r["buffered"] = r["period_end"] < self.now() - 900 and not r.get("urgent")
+                code, resp = self.transport.post("/api/v1/device/reports", {"reports": batch})
+                if code in (401, 403):
+                    log.error("central: the platform refused our key (%s). Enrol again.", resp.get("error"))
+                    return self._backoff(fixed=3600)
+                if code >= 400 and code != 400:
+                    return self._backoff()
+                if code == 400:                  # the whole batch is malformed: drop it so we do not loop forever
+                    log.error("central: batch rejected: %s", resp.get("error"))
+                    self.outbox.drop_reports([r["report_id"] for r in batch])
+                    continue
+                self._ok(resp)
+                done = [x["report_id"] for x in resp.get("results", []) if x.get("status") in ("stored", "duplicate", "rejected")]
+                for x in resp.get("results", []):
+                    if x.get("status") == "rejected":
+                        log.warning("central: report %s rejected: %s", x.get("report_id"), x.get("error"))
+                self.outbox.drop_reports(done)
+                if not done:
+                    return self._backoff()
+            while True:
+                clip = self.outbox.next_clip()
+                if not clip:
+                    break
+                cid, path, meta = clip
+                try:
+                    with open(path, "rb") as f:
+                        data = f.read()
+                except OSError:
+                    self.outbox.drop_clip(path)
+                    continue
+                q = urllib.parse.urlencode({"clip_id": cid, "reason": meta["reason"], "started_at": meta["started_at"],
+                                            "duration": meta["duration"], "frames": meta["frames"]})
+                code, resp = self.transport.post("/api/v1/device/clips?" + q, raw=data)
+                if code == 200:
+                    self.outbox.drop_clip(path)
+                elif code in (400, 413):
+                    log.warning("central: clip %s refused: %s", cid, resp.get("error"))
+                    self.outbox.drop_clip(path)
+                else:
+                    return self._backoff()
+            return True
+        except TransportError as e:
+            log.info("central: offline (%s); %d reports and %d clips are waiting", e, self.outbox.count_reports(), self.outbox.count_clips())
+            return self._backoff()
+
+    def _backoff(self, cap=600, fixed=None):
+        self.fail += 1
+        self.retry_at = self.mono() + (fixed or min(cap, 20 * 2 ** min(self.fail, 6)))
+        return False
+
+    def _ok(self, resp):
+        self.fail, self.retry_at, self.last_ok = 0, 0.0, self.mono()
+        if "server_time" in resp:
+            self.offset = resp["server_time"] - self.clock() if abs(resp["server_time"] - self.clock()) > 120 else 0.0
+        if "config" in resp:
+            self.apply_config(resp["config"], resp.get("config_version", 0))
+        for cmd in resp.get("commands", []):
+            self.run_command(cmd)
+
+    def poll(self):
+        try:
+            code, resp = self.transport.post("/api/v1/device/poll", {"config_version": self.state["config_version"],
+                                                                     "sent_at": self.now(), "command_results": self.results})
+        except TransportError:
+            return
+        if code == 200:
+            self.results = []
+            self._ok(resp)
+
+    # ---------------------------------------------------------------- configuration and commands
+    def apply_config(self, cfg, version):
+        old_minutes = self.cfg["report_minutes"]
+        self.cfg = _merge(DEFAULT_REMOTE, cfg)
+        if self.cfg["report_minutes"] != old_minutes:     # slot numbers of different lengths are not comparable
+            self.state["slot"] = self.slot(self.now())
+        self.gate = cp.TriggerGate(self.cfg["capture"])
+        self.state["config"], self.state["config_version"] = self.cfg, version
+        self.save_state()
+        want = {}
+        for k, (sec, key) in MONITOR_MAP.items():
+            if k in self.cfg["monitor"] and self.mon.cfg.get(sec, {}).get(key) != self.cfg["monitor"][k]:
+                want.setdefault(sec, {})[key] = self.cfg["monitor"][k]
+        if want:
+            self.mon.update_config(want)
+        log.info("central: configuration version %s applied", version)
+
+    def run_command(self, cmd):
+        t, ok, msg = cmd.get("type"), True, "ok"
+        try:
+            if t == "sync_now":
+                self.sync_requested = True
+            elif t == "take_snapshot":
+                path = self.mon.save_snapshot("remote")
+                ok, msg = bool(path), os.path.basename(path) if path else "no camera picture"
+                if path:
+                    self.start_recording("snapshot", 1, 1.0)
+            elif t == "record_clip":
+                self.start_recording("manual", int(cmd.get("args", {}).get("seconds", 30)), self.cfg["capture"]["fps"])
+            elif t == "send_test_alert":
+                self.mon.alerter.notice("central-test", "info", "Test alert", "Sent from the central platform.", cooldown=0)
+            elif t == "restart_monitor":
+                threading.Timer(3, self.mon.restart).start()
+                msg = "restarting in 3 s"
+            else:
+                ok, msg = False, "unknown command"
+        except Exception as e:
+            log.exception("central command %s", t)
+            ok, msg = False, str(e)[:200]
+        self.results.append({"id": cmd.get("id"), "ok": ok, "result": msg})
+
+    # ---------------------------------------------------------------- evidence clips
+    def start_recording(self, reason, seconds, fps):
+        """Record `seconds` of the live picture. A recording already running is only extended."""
+        until = self.mono() + seconds
+        with self.rec_lock:
+            if self.rec and self.rec[0].is_alive():
+                self.rec[1][0] = max(self.rec[1][0], until)
+                return False
+            box = [until]
+            th = threading.Thread(target=self._record, args=(reason, box, fps), daemon=True, name="central-rec")
+            self.rec = (th, box, reason)
+        th.start()
+        return True
+
+    def _record(self, reason, box, fps):
+        clip_id = "c-%d-%s" % (int(self.now()), uuid.uuid4().hex[:6])
+        path = os.path.join(self.dir, "central_clips", clip_id + ".zip")
+        started, n, last = self.now(), 0, None
+        try:
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+                while self.mono() < box[0]:
+                    jpg = self.mon.current_jpeg()
+                    if jpg and jpg is not last:
+                        z.writestr("%04d.jpg" % n, jpg)
+                        n += 1
+                        last = jpg
+                    time.sleep(max(0.05, 1.0 / max(0.2, fps)))
+        except OSError as e:
+            log.error("central: clip failed: %s", e)
+            return
+        if n == 0:
+            os.remove(path)
+            return
+        self.outbox.put_clip(clip_id, path, {"reason": reason, "started_at": started, "duration": self.now() - started, "frames": n})
+
+    def capture_step(self, now):
+        cap = self.cfg["capture"]
+        win = cp.schedule_window(now, cap["schedule"])
+        if win and not (self.rec and self.rec[0].is_alive()):
+            self.start_recording("schedule", max(1, win[1] - now), cap["schedule"]["fps"])
+        m, tr = self.mon, cap["triggers"]
+        bad = m.status not in SAFE_STATUS_OK
+        conds = {
+            "beep": cp.beep_trigger(list(m.beeps), self.mono(), tr["beep"]),
+            "loud_noise": cp.loud_trigger(getattr(m, "audio_rms", None), tr["loud_noise"]),
+            "door_open": tr["door_open"]["enabled"] and (getattr(m, "door", {}) or {}).get("state") == "open",
+            "status_problem": tr["status_problem"]["enabled"] and bad,
+        }
+        for name, active in conds.items():
+            if self.watch.rising(name, active) and self.gate.allow(now):
+                self.start_recording(name, tr[name]["clip_seconds"], cap["fps"])
+
+    # ---------------------------------------------------------------- main step
+    def urgent_step(self, now):
+        """True when the AED status or the door changed and the minimum gap since the last urgent push has passed.
+        A change that arrives inside the gap is remembered and pushed as soon as the gap is over."""
+        m = self.mon
+        door = (getattr(m, "door", {}) or {}).get("state")
+        if self.prev_status is None:                       # first look: nothing to compare with
+            self.prev_status, self.prev_door = m.status, door
+            return False
+        if (m.status, door) != (self.prev_status, self.prev_door):
+            self.prev_status, self.prev_door = m.status, door
+            self.urgent_pending = m.status not in ("STARTING", "FINDING") or self.urgent_pending
+        if self.urgent_pending and now - self.last_urgent >= URGENT_GAP:
+            self.urgent_pending, self.last_urgent = False, now
+            return True
+        return False
+
+    def tick(self, now=None):
+        """One scheduler step (called every few seconds). Safe to call from tests with a fake clock."""
+        if not self.clock_ok():
+            return
+        now = now or self.now()
+        try:
+            self.capture_step(now)
+        except Exception:
+            log.exception("central capture")
+        send = False
+        urgent = self.urgent_step(now)
+        if self.report_due(now):
+            self.state["slot"] = self.slot(now)
+            self.enqueue_report(now)
+            send = True
+        elif urgent or self.sync_requested:
+            self.sync_requested = False
+            self.enqueue_report(now, urgent=True)
+            send = True
+        if send or self.outbox.count_reports() or self.outbox.count_clips():
+            self.flush(now)
+        poll = self.cfg["command_poll_seconds"]
+        if poll and self.mono() - self.last_poll >= poll and not send:
+            self.last_poll = self.mono()
+            self.poll()
+
+    def start(self):
+        def loop():
+            while True:
+                try:
+                    self.tick()
+                except Exception:
+                    log.exception("central agent")
+                time.sleep(5)
+        threading.Thread(target=loop, name="central", daemon=True).start()
+
+
+def enroll(url, token, cfg_path, version="", hw=""):
+    """Exchange the one-time code for this Pi's own key and write it into the config file (mode 0600)."""
+    url = url.rstrip("/")
+    body = json.dumps({"token": token, "fw_version": version, "hw_info": hw}).encode()
+    req = urllib.request.Request(url + "/api/v1/device/enroll", body, {"Content-Type": "application/json", "User-Agent": "aedmon"})
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            resp = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        raise SystemExit("Enrolment refused: %s" % json.loads(e.read().decode() or "{}").get("error", e.code))
+    except (urllib.error.URLError, OSError) as e:
+        raise SystemExit("Cannot reach %s: %s" % (url, e))
+    cfg = {}
+    if os.path.exists(cfg_path):
+        with open(cfg_path) as f:
+            cfg = json.load(f)
+    cfg["central"] = {"enabled": True, "url": url, "apikey": resp["device_key"]}
+    tmp = cfg_path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, cfg_path)
+    return resp

@@ -1,4 +1,6 @@
-# Central system design (not built yet)
+# Central system design
+
+**Status:** a first version is built (4.10.0): see [central-server.md](central-server.md) for what exists, how to deploy it and where it differs from this design. Not yet built: call list and call log, maintenance log, staged updates, two-factor login.
 
 Goal: one place to see every cabinet: status, last seen, pads and battery days left, alerts, maintenance, calls.
 

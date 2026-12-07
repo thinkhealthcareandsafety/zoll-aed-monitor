@@ -1,0 +1,22 @@
+[Unit]
+Description=AED Central (fleet server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=aedcentral
+Group=aedcentral
+WorkingDirectory=/opt/aed-central
+ExecStart=/usr/bin/python3 /opt/aed-central/aedcentral.py --config /etc/aed-central/central_config.json
+Restart=always
+RestartSec=5
+# the server only needs its own data folder
+StateDirectory=aed-central
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/aed-central
+
+[Install]
+WantedBy=multi-user.target

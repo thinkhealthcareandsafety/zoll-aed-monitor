@@ -1,7 +1,7 @@
 # AED Monitor
 
 Watches the status light (ASI) of a Defibtech Lifeline AED with a Raspberry Pi
-camera, records it and sends alerts. The monitor is `aedmon.py`, the web page is `dashboard.html`. Styles and scripts for the page are in `ui/`. **New teammate? Start with [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md).** More documentation (decisions, roadmap, hardware, security, central-system design) is in [`docs/`](docs/README.md); changes per version are in [`CHANGELOG.md`](CHANGELOG.md).
+camera, records it and sends alerts. The monitor is `aedmon.py`, the web page is `dashboard.html`. Styles and scripts for the page are in `ui/`. **New teammate? Start with [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md).** More documentation (decisions, roadmap, hardware, security, central-system design) is in [`docs/`](docs/README.md); **many cabinets in one place: the central platform is described in [`docs/central-server.md`](docs/central-server.md)**; changes per version are in [`CHANGELOG.md`](CHANGELOG.md).
 
 | AED light | Status shown |
 |---|---|

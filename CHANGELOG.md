@@ -2,6 +2,12 @@
 
 Newest first. Version numbers match `VERSION` in `aedmon.py` (shown at the bottom of the dashboard menu).
 
+## 4.10.0 (2026-12-07)
+- **Central fleet platform (first version).** New server `aedcentral.py` + `central/` (standard library, SQLite, plain JavaScript pages): Fleet overview, Cabinet detail with history charts, Configuration (sites, cabinets, groups, device settings at organisation/site/cabinet level, commands to one device or a group, one-time enrolment codes), Alerts (missed report, AED status, readings out of range, pad/battery expiry; acknowledge and resolve; webhook and e-mail notifications with retries and reminders), Administration (users and roles viewer/operator/admin, alert thresholds, retention, audit log). Deploy and provisioning steps: `docs/central-server.md`.
+- **Pi agent** `centralagent.py` (starts inside `aedmon.py` when `central.enabled`): one report every 30 minutes (configurable from the platform), urgent push on a status or door change, a disk buffer for offline periods (oldest first, safe to repeat), applies the platform's settings, runs the allowed commands. `python3 aedmon.py --enroll URL --token CODE` registers a Pi with its own key.
+- **Evidence clips** `capture_policy.py`: 2 minutes in every 30 and on triggers (beeps, loud noise, door opened, AED status problem), with cooldown and a daily cap. The status-light detector and the microphone listener are unchanged and keep running all the time.
+- Tests: 66 in `tests/test_central_*.py` (ingestion, alerts and the reporting interval, agent, API, roles, retention). Not yet run on a real Pi or in a real browser.
+
 ## 4.9.3 (2026-12-04)
 - **DHT22 reader, more robust:** on the real Pi about 1 reading in 5 still lost an edge (the 27 us pulses are sometimes merged by the Pi's interrupt). The same signal is now decoded three ways (high-pulse widths, falling-edge periods, rising-edge periods) and the first one with a correct checksum is used, so a single lost edge no longer fails the reading. Three more tests.
 

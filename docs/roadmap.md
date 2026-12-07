@@ -11,7 +11,7 @@
 ## Remaining (priority order)
 1. Soak test: 2 weeks on the 3B+; count missed flashes, false alarms, missed beeps, restarts, power cuts
 2. Hardware reliability: hardware watchdog, read-only or industrial SD card, heat-managed enclosure
-3. Central fleet system (see central-system.md)
+3. ~~Central fleet system~~ first version done in 4.10.0 (see central-server.md); still to do there: call list and log, maintenance log, staged updates, two-factor login
 4. User accounts, roles, audit log, optional two-factor login
 5. Signed updates, staged rollout, rollback
 6. Emergency call button: baresip, per-cabinet call list, call log

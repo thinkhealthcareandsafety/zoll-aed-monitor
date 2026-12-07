@@ -88,7 +88,7 @@ try:                      # optional: exact pitch and 50 ms timing for the beep 
 except ImportError:
     np = None
 
-VERSION = "4.9.3"
+VERSION = "4.10.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 log = logging.getLogger("aedmon")
 mono = time.monotonic   # for durations: immune to clock jumps (the Pi has no RTC)
@@ -162,6 +162,9 @@ DEFAULT_CONFIG = {
     "web": {"host": "", "port": 8080, "password": "",    # host "" = all IPv4 + IPv6 addresses
             "on_demand": True},       # dashboard only after: python3 aedmon.py --dashboard
     "storage": {"retention_days": 90, "max_snapshots": 300},
+    "central": {"enabled": False,  # report to the central fleet platform (docs/central-server.md)
+                "url": "",         # https://central.example.com
+                "apikey": ""},     # this Pi's own key; written by  python3 aedmon.py --enroll URL --token CODE
 }
 RANGES = {
     "camera.width": (320, 1920), "camera.height": (240, 1080), "camera.fps": (5, 40),
@@ -1424,6 +1427,15 @@ class Monitor:
             threading.Thread(target=target, name=name, daemon=True).start()
         if not self.cfg["detection"]["roi"]:
             self.start_find(manual=True)
+        c = self.cfg.get("central", {})
+        if c.get("enabled") and c.get("url") and c.get("apikey"):
+            try:
+                import centralagent
+                self.central = centralagent.CentralAgent(self, version=VERSION)
+                self.central.start()
+                log.info("central platform: reporting to %s", c["url"])
+            except Exception:
+                log.exception("central agent could not start")
 
     # ---- door sensor (magnetic reed switch on a GPIO pin) ----
     @staticmethod
@@ -3685,6 +3697,8 @@ def main():
     ap.add_argument("--install-service", action="store_true", help="start on boot (needs sudo)")
     ap.add_argument("--update", action="store_true", help="install the newest version from GitHub")
     ap.add_argument("--rollback", action="store_true", help="go back to the version before the last update")
+    ap.add_argument("--enroll", metavar="URL", help="register this Pi with the central platform (needs --token)")
+    ap.add_argument("--token", help="one-time enrolment code from the platform, with --enroll")
     ap.add_argument("--force", action="store_true", help="with --update: overwrite files edited on the Pi")
     args = ap.parse_args()
 
@@ -3711,6 +3725,13 @@ def main():
         print("Restart the monitor to use it:\n"
               "  service:  sudo systemctl restart aed-monitor\n"
               "  test run: pkill -f aedmon.py; nohup python3 aedmon.py > run.log 2>&1 &")
+        return
+    if args.enroll:
+        if not args.token:
+            sys.exit("--enroll needs --token CODE (create the code on the platform: Configuration > cabinet > Enrolment code)")
+        import centralagent
+        resp = centralagent.enroll(args.enroll, args.token, args.config, VERSION, socket.gethostname())
+        print("Enrolled as cabinet '%s'. Restart the monitor to start reporting:\n  sudo systemctl restart aed-monitor" % resp["cabinet"])
         return
     if args.dashboard is not None:
         return dashboard_command(args)

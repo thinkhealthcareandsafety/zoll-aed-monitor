@@ -1,0 +1,11 @@
+# Caddy gets and renews the HTTPS certificate by itself. The server listens on 127.0.0.1:8090 only.
+central.example.com {
+    encode gzip
+    request_body {
+        max_size 30MB          # evidence clips
+    }
+    reverse_proxy 127.0.0.1:8090 {
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-For {remote_host}
+    }
+}
