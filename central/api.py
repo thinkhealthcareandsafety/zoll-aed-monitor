@@ -21,7 +21,7 @@ JSON_LIMIT = 1_000_000
 CLIP_LIMIT = 25_000_000
 SNAP_LIMIT = 2_000_000
 IMAGE_LIMIT = 5_000_000
-RAW_BODY = {"dev_clip", "dev_snapshot", "site_image_put"}      # handlers that take the raw request body
+RAW_BODY = {"dev_clip", "dev_snapshot", "site_image_put", "dev_live_picture"}      # handlers that take the raw request body
 SNAP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{4,80}\.jpg$")
 IMG_MIME = {b"\xff\xd8\xff": ("image/jpeg", ".jpg"), b"\x89PNG": ("image/png", ".png")}
 COMMANDS = {"sync_now": "operator", "take_snapshot": "operator", "record_clip": "operator",
@@ -174,6 +174,7 @@ class App:
         r("DELETE", r"/api/snapshots/(\d+)", self.snapshot_delete, "admin")
         r("POST", "/api/live/lease", self.live_lease)
         r("GET", "/api/live", self.live_feed)
+        r("GET", r"/api/cabinets/(\d+)/live.jpg", self.live_picture_get)
         r("GET", r"/api/cabinets/(\d+)", self.cabinet_detail)
         r("GET", r"/api/cabinets/(\d+)/readings", self.readings)
         r("GET", r"/api/cabinets/(\d+)/events", self.cab_events)
@@ -213,6 +214,7 @@ class App:
         r("POST", "/api/v1/device/snapshots", self.dev_snapshot, auth="device")
         r("PUT", "/api/v1/device/snapshots", self.dev_snapshot, auth="device")
         r("POST", "/api/v1/device/live", self.dev_live, auth="device")
+        r("POST", "/api/v1/device/live-picture", self.dev_live_picture, auth="device")
 
     # ---- session ----
     def login(self, ctx, d):
@@ -864,6 +866,16 @@ class App:
         self.log(ctx, "site.image_delete", "site", s["id"], after={"kind": ctx["args"][1]})
         return {"ok": True}
 
+    def live_picture_get(self, ctx, d):
+        c = self.cab(ctx, ctx["args"][0])
+        need(ingest.effective_config(self.db, c)["live_picture"]["enabled"], "The live picture is switched off.", 404)
+        path = live.picture_path(self.data_dir, c["org_id"], c["id"])
+        need(os.path.isfile(path), "No picture yet.", 404)
+        with open(path, "rb") as f:
+            data = f.read()
+        return 200, {"Content-Type": "image/jpeg", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=60",
+                     "Content-Security-Policy": "default-src 'none'"}, data
+
     # live feed
     def _live_rows(self, ctx):
         q = ("SELECT c.*, cs.last_report_at, cs.last_contact, cs.status, cs.detail, cs.door, cs.temp, cs.humidity, cs.cpu_temp, "
@@ -889,7 +901,8 @@ class App:
         out = []
         for c in self._live_rows(ctx):
             site = self.db.one("SELECT name FROM sites WHERE id=?", (c["site_id"],))
-            blk = live.feed(self.db, c, self.conn_state(c, now), c, now)
+            pic = ingest.effective_config(self.db, c)["live_picture"]["enabled"]
+            blk = live.feed(self.db, c, self.conn_state(c, now), c, now, self.data_dir, pic)
             blk["site"] = site["name"] if site else ""
             blk["location"] = c["location"]
             out.append(blk)
@@ -991,3 +1004,18 @@ class App:
                 self.db.run("DELETE FROM snapshots WHERE id=?", (r["id"],))
                 self._rm(r["path"])
         return {"ok": True}
+
+    def dev_live_picture(self, ctx, d):
+        """One still for the Live page. Kept only as the latest file per cabinet; refused unless the setting is on and a lease exists."""
+        cab, raw = ctx["cab"], ctx["raw"]
+        need(0 < len(raw) <= live.PICTURE_MAX, "Picture too large.", 413)
+        need(raw[:3] == b"\xff\xd8\xff", "A JPEG picture is required.")
+        on = ingest.effective_config(self.db, cab)["live_picture"]["enabled"]
+        info = live.lease_info(self.db, cab["id"], ctx["now"])
+        if on and info["active"]:
+            path = live.picture_path(self.data_dir, cab["org_id"], cab["id"])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "wb") as f:
+                f.write(raw)
+            os.replace(path + ".tmp", path)
+        return {"ok": True, "stored": bool(on and info["active"]), "live": info}

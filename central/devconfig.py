@@ -19,12 +19,13 @@ DEFAULTS = {
         "max_clips_per_day": 120,
         "fps": 1.0,
     },
+    "live_picture": {"enabled": False, "interval_seconds": 8},   # a refreshed still on the Live page; OFF = no picture leaves the box
     "monitor": {},                        # overrides of the Pi's own settings, only what is set (see LIMITS)
 }
 
 # path -> (min, max) for numbers; bool for flags
 LIMITS = {
-    "report_minutes": (5, 240), "command_poll_seconds": (0, 3600), "live_poll_seconds": (0, 3600),
+    "report_minutes": (5, 240), "command_poll_seconds": (0, 3600), "live_poll_seconds": (0, 3600), "live_picture.interval_seconds": (3, 60),
     "capture.schedule.interval_minutes": (5, 240), "capture.schedule.duration_seconds": (10, 600),
     "capture.schedule.offset_minutes": (0, 239), "capture.schedule.fps": (0.2, 5),
     "capture.triggers.beep.min_beeps": (1, 20), "capture.triggers.beep.window_seconds": (10, 900),

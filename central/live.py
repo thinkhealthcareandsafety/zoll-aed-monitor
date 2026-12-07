@@ -4,6 +4,8 @@ Transport is on demand. A user opening the live page renews a short lease for th
 learns about the lease from its next contact (the answer to a poll or a report) and, while it lasts, pushes a
 small snapshot every few seconds. Without a lease nothing is pushed; the cards then show the last report."""
 import json
+import os
+import re
 
 from . import alerts, status as st
 from .db import jloads
@@ -218,7 +220,28 @@ def spark(db, cabinet_id, metric, now):
     return [[round(r["ts"] - now, 1), r["v"]] for r in rows][-120:]
 
 
-def feed(db, cab, conn, state, now):
+PICTURE_MAX = 400_000
+PICTURE_STALE = 30
+
+
+def picture_path(data_dir, org_id, cabinet_id):
+    return os.path.join(data_dir, "live", str(org_id), "%d.jpg" % cabinet_id)
+
+
+def purge_pictures(data_dir, now):
+    """Latest still per cabinet only; anything not refreshed for 10 minutes is deleted."""
+    root = os.path.join(data_dir, "live")
+    for d, _, files in os.walk(root):
+        for f in files:
+            p = os.path.join(d, f)
+            try:
+                if now - os.path.getmtime(p) > 600:
+                    os.remove(p)
+            except OSError:
+                pass
+
+
+def feed(db, cab, conn, state, now, data_dir=None, pic_enabled=False):
     """One cabinet's block for GET /api/live."""
     live = db.one("SELECT ts,data_json FROM live_state WHERE cabinet_id=?", (cab["id"],))
     rules = alerts._rules_for(db, cab)
@@ -232,6 +255,13 @@ def feed(db, cab, conn, state, now):
     cs = cards(data, rules, source, stale)
     for c in cs:
         c["spark"] = spark(db, cab["id"], c["spark"], now) if (c["spark"] and source == "live") else []
-    return {"id": cab["id"], "name": cab["name"], "site_id": cab["site_id"], "connection": conn,
+    pic = {"enabled": bool(pic_enabled), "age": None}
+    if data_dir and pic_enabled:
+        try:
+            pic["age"] = round(now - os.path.getmtime(picture_path(data_dir, cab["org_id"], cab["id"])))
+            pic["v"] = int(os.path.getmtime(picture_path(data_dir, cab["org_id"], cab["id"])))
+        except OSError:
+            pass
+    return {"picture": pic, "id": cab["id"], "name": cab["name"], "site_id": cab["site_id"], "connection": conn,
             "source": source, "age": None if age is None else round(age), "stale": bool(stale),
             "lease": lease_info(db, cab["id"], now), "cards": cs}

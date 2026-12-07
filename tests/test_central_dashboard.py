@@ -338,11 +338,88 @@ class AgentSnapshotAndLiveTests(AgentCase):
         self.assertEqual(self.tr.calls.count("/api/v1/device/poll"), n)
 
 
+class LivePictureTests(FleetCase):
+    def pic(self, key, now, raw=JPEG):
+        return self.device_post(key, "/api/v1/device/live-picture", None, now=now, raw=raw)
+
+    def enable(self):
+        self.api("PUT", "/api/org/settings", {"default_config": {"live_picture": {"enabled": True, "interval_seconds": 5}}})
+
+    def test_off_by_default_nothing_stored(self):
+        self.api("POST", "/api/live/lease", {})
+        code, r = self.pic(self.k1, T0 + 1)
+        self.assertEqual((code, r["stored"]), (200, False))
+        self.api("GET", "/api/cabinets/%d/live.jpg" % self.c1, now=T0 + 2, expect=404)
+        blk = [c for c in self.api("GET", "/api/live", now=T0 + 2)["cabinets"] if c["name"] == "A1"][0]
+        self.assertFalse(blk["picture"]["enabled"])
+
+    def test_needs_setting_and_lease(self):
+        self.enable()
+        self.assertFalse(self.pic(self.k1, T0 + 1)[1]["stored"])           # no lease yet
+        self.api("POST", "/api/live/lease", {})
+        self.assertTrue(self.pic(self.k1, T0 + 2)[1]["stored"])
+        self.assertEqual(self.api("GET", "/api/cabinets/%d/live.jpg" % self.c1, now=T0 + 3), JPEG)
+        blk = [c for c in self.api("GET", "/api/live", now=T0 + 4)["cabinets"] if c["name"] == "A1"][0]
+        self.assertTrue(blk["picture"]["enabled"])
+        self.assertIsNotNone(blk["picture"]["age"])      # age uses the file time, which the fake test clock cannot move
+
+    def test_bad_pictures_refused(self):
+        self.enable()
+        self.assertEqual(self.pic(self.k1, T0, raw=b"GIF89a")[0], 400)
+        self.assertEqual(self.pic(self.k1, T0, raw=JPEG + b"z" * 400_001)[0], 413)
+
+    def test_other_org_cannot_see_it(self):
+        self.enable()
+        self.api("POST", "/api/live/lease", {})
+        self.pic(self.k1, T0 + 1)
+        org2, _ = __import__("central.app", fromlist=["x"]).init_org(self.db, "Org B", "b@b.test", "another long password", T0)
+        self.add_user("x@b.test", "admin", org=org2)
+        self.api("GET", "/api/cabinets/%d/live.jpg" % self.c1, as_user="x@b.test", expect=404)
+
+    def test_old_pictures_are_deleted(self):
+        self.enable()
+        self.api("POST", "/api/live/lease", {})
+        self.pic(self.k1, T0 + 1)
+        path = live.picture_path(self.tmp.name, self.org, self.c1)
+        self.assertTrue(os.path.isfile(path))
+        live.purge_pictures(self.tmp.name, os.path.getmtime(path) + 700)
+        self.assertFalse(os.path.isfile(path))
+
+
+class AgentLivePictureTests(AgentCase):
+    def go_live(self):
+        self.t = (T0 // 1800) * 1800 + 100
+        self.advance(5)
+        self.api("POST", "/api/live/lease", {}, now=self.t)
+        self.advance(61)
+        self.assertTrue(self.agent.live_active())
+
+    def test_no_picture_sent_unless_enabled(self):
+        self.go_live()
+        for _ in range(6):
+            self.advance(5)
+        self.assertNotIn("/api/v1/device/live-picture", self.tr.calls)
+
+    def test_picture_sent_when_enabled_and_watched(self):
+        self.api("PUT", "/api/org/settings", {"default_config": {"live_picture": {"enabled": True, "interval_seconds": 5}}}, now=self.t)
+        self.mon.current_jpeg = lambda *a: JPEG
+        self.t = (T0 // 1800) * 1800 + 100
+        self.advance(5)
+        self.api("POST", "/api/live/lease", {}, now=self.t)
+        self.advance(61)
+        for _ in range(8):
+            self.advance(5)
+        self.assertGreaterEqual(self.tr.calls.count("/api/v1/device/live-picture"), 3)
+        self.assertTrue(os.path.isfile(live.picture_path(self.tmp.name, self.org, self.cab)))
+
+
 class PrivacyDefaultTests(unittest.TestCase):
     def test_evidence_clips_are_off_by_default(self):
         from central import devconfig
         self.assertFalse(devconfig.DEFAULTS["capture"]["schedule"]["enabled"])
         self.assertFalse(centralagent.DEFAULT_REMOTE["capture"]["schedule"]["enabled"])
+        self.assertFalse(devconfig.DEFAULTS["live_picture"]["enabled"])
+        self.assertFalse(centralagent.DEFAULT_REMOTE["live_picture"]["enabled"])
 
 
 if __name__ == "__main__":

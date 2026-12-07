@@ -4,7 +4,9 @@ let SITES = [], CABS = [], GROUPS = [], ORG = null;
 
 // Settings that can be pushed to a cabinet. A blank field means "inherit from the level above".
 const FIELDS = [
-  ["Reporting", [["report_minutes", "Report every (minutes)", "n"], ["command_poll_seconds", "Check for commands every (seconds, 0 = with the report)", "n"]]],
+  ["Reporting", [["report_minutes", "Report every (minutes)", "n"], ["command_poll_seconds", "Check for commands every (seconds, 0 = with the report)", "n"],
+    ["live_poll_seconds", "Idle check so the Live page can start (seconds, 0 = off)", "n"]]],
+  ["Live camera picture (off by default: a refreshed still leaves the box while someone watches the Live page)", [["live_picture.enabled", "Send a live picture", "b"], ["live_picture.interval_seconds", "New picture every (seconds)", "n"]]],
   ["Scheduled camera capture", [["capture.schedule.enabled", "Scheduled clips", "b"], ["capture.schedule.interval_minutes", "Every (minutes)", "n"],
     ["capture.schedule.duration_seconds", "Record for (seconds)", "n"], ["capture.schedule.offset_minutes", "Start offset (minutes)", "n"], ["capture.schedule.fps", "Frames per second", "n"]]],
   ["Capture triggers", [["capture.triggers.beep.enabled", "Beep trigger", "b"], ["capture.triggers.beep.min_beeps", "Beeps needed", "n"],

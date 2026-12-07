@@ -16,12 +16,23 @@ function card(c, blk) {
     h("div", { class: "small mut" }, blk.source === "live" ? "updated " + secAgo(blk.age) : "from the last report " + secAgo(blk.age)));
 }
 
+function picCard(b) {
+  const p = b.picture || {};
+  if (!p.enabled) return null;
+  const fresh = p.age != null && p.age <= 30;
+  return h("div", { class: "card lc pic h-" + (fresh ? "ok" : "unknown"), role: "group", "aria-label": "Camera picture of " + b.name },
+    h("div", { class: "lc-top" }, h("span", { class: "lc-label" }, "Camera picture"), badge(fresh ? "ok" : "unknown", fresh ? "Live" : "Waiting")),
+    p.age != null ? h("img", { class: "livepic", alt: "Live picture from " + b.name + ", " + secAgo(p.age), src: "/api/cabinets/" + b.id + "/live.jpg?v=" + p.v }) :
+      h("div", { class: "empty" }, "Waiting for the first picture…"),
+    h("div", { class: "small mut" }, p.age != null ? "updated " + secAgo(p.age) : "A picture arrives within about a minute of opening this page."));
+}
+
 function block(b) {
   const worst = b.cards.reduce((m, c) => ({ critical: 3, warning: 2, ok: 1, unknown: 0 }[c.level] > m[1] ? [c.level, { critical: 3, warning: 2, ok: 1, unknown: 0 }[c.level]] : m), ["unknown", -1])[0];
   return h("section", { class: "lblock", "aria-label": b.name }, h("div", { class: "row" },
     h("h2", {}, h("a", { href: "/cabinet?id=" + b.id }, b.name), h("span", { class: "mut small" }, " " + b.site + (b.location ? " · " + b.location : ""))),
     h("div", {}, connBadge(b.connection), " ", b.source === "live" && !b.stale ? badge("ok", "Live") : badge("info", b.stale ? "Not live · values may be old" : "Not live · last report"))),
-    h("div", { class: "grid lcards" }, ORDER.map((k) => b.cards.find((c) => c.key === k)).filter(Boolean).map((c) => card(c, b))));
+    h("div", { class: "grid lcards" }, picCard(b), ORDER.map((k) => b.cards.find((c) => c.key === k)).filter(Boolean).map((c) => card(c, b))));
 }
 
 function visible() {

@@ -34,6 +34,7 @@ log = logging.getLogger("aedmon.central")
 
 MIN_VALID_CLOCK = 1_700_000_000        # before NTP has set the clock the Pi may think it is 1970
 BATCH = 20
+LIVE_PICTURE_MAX = 400_000               # bytes; a larger picture is not sent
 LIVE_INTERVAL = 5                       # seconds between live pushes while someone watches
 URGENT_GAP = 120                        # seconds between urgent pushes
 MAX_OUTBOX_REPORTS = 3000               # about 60 days at 30 minutes; the oldest are dropped first
@@ -51,6 +52,7 @@ DEFAULT_REMOTE = {
                              "door_open": {"enabled": True, "clip_seconds": 30},
                              "status_problem": {"enabled": True, "clip_seconds": 30}},
                 "cooldown_seconds": 300, "max_clips_per_day": 120, "fps": 1.0},
+    "live_picture": {"enabled": False, "interval_seconds": 8},
     "monitor": {},                       # only settings the platform sets explicitly; local calibration is kept otherwise
 }
 # remote name -> (section, key) in aedmon_config.json; only these can be changed from the platform
@@ -207,6 +209,7 @@ class CentralAgent:
         self.rec_lock = threading.Lock()
         self.last_urgent, self.prev_status, self.prev_door, self.urgent_pending = -1e9, None, None, False
         self.last_poll = 0.0
+        self.last_pic = 0.0
         self.live_until, self.last_live, self.idle_poll = 0.0, 0.0, None      # live lease (monotonic), last push, server-set idle poll
         self.jitter = int(uuid.uuid5(uuid.NAMESPACE_URL, c.get("apikey", "") or "x").int % 90)   # spreads the fleet
 
@@ -318,6 +321,20 @@ class CentralAgent:
             self._lease(resp.get("live"))
         elif code in (401, 403):
             self.live_until = 0.0
+
+    def picture_step(self):
+        """While a lease is active AND the platform setting is on, send one still every few seconds. Never stored on the Pi."""
+        lp = self.cfg.get("live_picture", {})
+        if not (lp.get("enabled") and self.live_active()) or self.mono() - self.last_pic < max(3, lp.get("interval_seconds", 8)):
+            return
+        self.last_pic = self.mono()
+        jpg = self.mon.current_jpeg()
+        if not jpg or len(jpg) > LIVE_PICTURE_MAX:
+            return
+        try:
+            self.transport.post("/api/v1/device/live-picture", raw=jpg, ctype="image/jpeg", timeout=LIVE_TIMEOUT)
+        except (TransportError, TypeError):
+            pass
 
     def _lease(self, info):
         if isinstance(info, dict) and info.get("active"):
@@ -565,6 +582,7 @@ class CentralAgent:
             self.flush(now)
         try:
             self.live_step()
+            self.picture_step()
         except Exception:
             log.exception("central live")
         idle = self.idle_poll if self.idle_poll is not None else self.cfg["live_poll_seconds"]

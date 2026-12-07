@@ -95,3 +95,5 @@ details summary{cursor:pointer;color:var(--accent);margin:6px 0}
 .spark.s-warning polyline{stroke:var(--warn)}.spark.s-critical polyline{stroke:var(--crit)}.spark.s-ok polyline{stroke:var(--ok)}
 .spark-gap{height:28px}
 label.inline{display:inline-flex;gap:6px;align-items:center;margin:0}
+.lc.pic{grid-column:span 2}.livepic{width:100%;height:auto;border-radius:6px;display:block;margin:6px 0;background:var(--unk-bg)}
+@media (max-width:520px){.lc.pic{grid-column:span 1}}
