@@ -3,7 +3,7 @@
   python simulate_cabinet.py http://127.0.0.1:8090 aede_CODE            enrol and send 48 half-hour reports (a day)
   python simulate_cabinet.py http://127.0.0.1:8090 aede_CODE --problem  last report: red light + hot cabinet
   python simulate_cabinet.py URL --snapshots     also upload 4 pictures for the site gallery (needs Pillow, else a 1x1 dot)
-  python simulate_cabinet.py URL --live          stay and push live sensor data while someone has the Live page open
+  python simulate_cabinet.py URL --live          stay; push live sensor data and camera pictures while someone has the cabinet page open
 The key is kept in sim_key.txt, so later runs can reuse it:  python simulate_cabinet.py URL --key-file
 """
 import argparse
@@ -69,20 +69,37 @@ if a.snapshots:
         print("snapshot", code, resp)
 
 if a.live:
-    print("Pushing live data. Open the Live sensors page; press Ctrl+C to stop.")
-    left = 0
+    print("Waiting for someone to open the cabinet page or the live camera; press Ctrl+C to stop.")
+    live_left, cam_until, last_push, last_poll, last_pic, frame = 0, 0, 0, 0, 0, 0
+
+    def note(resp):
+        global live_left, cam_until
+        live_left = (resp.get("live") or {}).get("seconds", 0)
+        if (resp.get("camera") or {}).get("active"):
+            cam_until = time.time() + 10
     while True:
-        code, resp = tr.post("/api/v1/device/poll", {"config_version": 0, "sent_at": time.time()})
-        left = (resp.get("live") or {}).get("seconds", 0) if code == 200 else 0
-        while left > 0:
+        t = time.time()
+        if live_left <= 0 and t - last_poll >= 3:
+            last_poll = t
+            code, resp = tr.post("/api/v1/device/poll", {"config_version": 0, "sent_at": t})
+            if code == 200:
+                note(resp)
+        if live_left > 0 and t - last_push >= 5:
+            last_push = t
             code, resp = tr.post("/api/v1/device/live", {
                 "status": "READY", "audio": {"enabled": True, "rms": 100 + random.random() * 40, "beeps": 0},
                 "door": {"enabled": True, "state": "closed"}, "climate": {"enabled": True, "t": 22 + random.random() * 2, "h": 45, "dew": 10},
                 "call": {"enabled": True, "state": "idle", "contacts": 2},
                 "sys": {"cpu": 8 + random.random() * 5, "temp": 52 + random.random() * 4, "mem": 31, "wifi_dbm": -58},
                 "expiry": {"pads_days": 400, "battery_days": 800}})
-            left = (resp.get("live") or {}).get("seconds", 0) if code == 200 else 0
-            time.sleep(5)
-        time.sleep(15)
+            live_left = 0 if code != 200 else live_left
+            if code == 200:
+                note(resp)
+        if t < cam_until and t - last_pic >= 2:
+            last_pic, frame = t, frame + 1
+            code, resp = tr.post("/api/v1/device/live-picture", raw=picture(frame % 5), ctype="image/jpeg")
+            if code == 200:
+                note(resp)
+        time.sleep(1)
 
 print("Done. Look at the Fleet page. Stop sending and wait ~65 minutes to see 'Cabinet offline'.")

@@ -11,11 +11,11 @@ from . import alerts, dashboard, devconfig, ingest, live, security
 from .db import audit, jloads, org_settings, DEFAULT_ORG_SETTINGS, _merge
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
-STATIC = {"/": "index.html", "/fleet": "fleet.html", "/site": "site.html", "/live": "live.html", "/login": "login.html", "/cabinet": "cabinet.html", "/config": "config.html",
+STATIC = {"/": "index.html", "/fleet": "fleet.html", "/site": "site.html", "/live": "live.html", "/events": "events.html", "/login": "login.html", "/cabinet": "cabinet.html", "/config": "config.html",
           "/alerts": "alerts.html", "/admin": "admin.html"}
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-        ".svg": "image/svg+xml", ".png": "image/png"}
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+        ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2"}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 JSON_LIMIT = 1_000_000
 CLIP_LIMIT = 25_000_000
@@ -134,7 +134,8 @@ class App:
             data = f.read()
         return 200, {"Content-Type": MIME.get(os.path.splitext(full)[1], "application/octet-stream"),
                      "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
-                     "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache"}, data
+                     "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+                     "Cache-Control": "public, max-age=604800" if full.endswith((".woff2", ".png")) else "no-cache"}, data
 
     # ------------------------------------------------------------ helpers
     def cab(self, ctx, cid):
@@ -175,6 +176,10 @@ class App:
         r("POST", "/api/live/lease", self.live_lease)
         r("GET", "/api/live", self.live_feed)
         r("GET", r"/api/cabinets/(\d+)/live.jpg", self.live_picture_get)
+        r("POST", r"/api/cabinets/(\d+)/camera/start", self.camera_start, "operator")
+        r("POST", r"/api/cabinets/(\d+)/camera/stop", self.camera_stop)
+        r("GET", r"/api/cabinets/(\d+)/camera", self.camera_get)
+        r("GET", "/api/events", self.events_query)
         r("GET", r"/api/cabinets/(\d+)", self.cabinet_detail)
         r("GET", r"/api/cabinets/(\d+)/readings", self.readings)
         r("GET", r"/api/cabinets/(\d+)/events", self.cab_events)
@@ -866,6 +871,66 @@ class App:
         self.log(ctx, "site.image_delete", "site", s["id"], after={"kind": ctx["args"][1]})
         return {"ok": True}
 
+    def camera_start(self, ctx, d):
+        c = self.cab(ctx, ctx["args"][0])
+        need(ingest.effective_config(self.db, c)["live_picture"]["enabled"],
+             "The live camera is switched off for this cabinet. An administrator can allow it.", 409)
+        live.camera_start(self.db, c["org_id"], c["id"], ctx["user"]["id"], ctx["now"])
+        self.log(ctx, "camera.view", "cabinet", c["id"])
+        return live.camera_state(self.db, ctx["user"]["id"], c["id"], ctx["now"])
+
+    def camera_stop(self, ctx, d):
+        c = self.cab(ctx, ctx["args"][0])
+        live.camera_stop(self.db, ctx["user"]["id"], c["id"], ctx["now"])
+        return live.camera_state(self.db, ctx["user"]["id"], c["id"], ctx["now"])
+
+    def camera_get(self, ctx, d):
+        c = self.cab(ctx, ctx["args"][0])
+        out = live.camera_state(self.db, ctx["user"]["id"], c["id"], ctx["now"])
+        out["allowed"] = bool(ingest.effective_config(self.db, c)["live_picture"]["enabled"])
+        out["can_start"] = security.has_role(ctx["user"]["role"], "operator")
+        path = live.picture_path(self.data_dir, c["org_id"], c["id"])
+        if out["state"] == "live" and os.path.isfile(path):
+            mt = os.path.getmtime(path)
+            out["picture"] = {"v": int(mt * 1000), "age": round(ctx["now"] - mt, 1)}
+        return out
+
+    def events_query(self, ctx, d):
+        """Events of the organisation with filters and sorting, for the Events pages."""
+        q = ctx["query"]
+        where, a = ["e.org_id=?"], [ctx["user"]["org_id"]]
+        if q.get("cabinet_id"):
+            where.append("e.cabinet_id=?")
+            a.append(int(q["cabinet_id"]))
+        if q.get("site_id"):
+            where.append("c.site_id=?")
+            a.append(int(q["site_id"]))
+        levels = [x for x in q.get("level", "").split(",") if x in ("critical", "warning", "info", "ok")]
+        if levels:
+            where.append("e.level IN (%s)" % ",".join("?" * len(levels)))
+            a += levels
+        if q.get("q"):
+            where.append("(e.message LIKE ? OR e.code LIKE ? OR c.name LIKE ?)")
+            a += ["%" + q["q"][:80] + "%"] * 3
+        try:
+            if q.get("since"):
+                where.append("e.ts>=?")
+                a.append(float(q["since"]))
+            lim = min(max(int(q.get("limit", 100)), 1), 500)
+            off = max(int(q.get("offset", 0)), 0)
+        except ValueError:
+            raise HttpError(400, "Bad filter values.")
+        sev = "CASE e.level WHEN 'critical' THEN 3 WHEN 'warning' THEN 2 WHEN 'info' THEN 1 ELSE 0 END"
+        order = "ASC" if q.get("order") == "asc" else "DESC"
+        by = (sev + " " + order + ", e.ts DESC") if q.get("sort") == "severity" else ("e.ts " + order)
+        base = ("FROM events e JOIN cabinets c ON c.id=e.cabinet_id JOIN sites s ON s.id=c.site_id WHERE " + " AND ".join(where))
+        rows = self.db.q("SELECT e.id, e.ts, e.level, e.code, e.message, e.cabinet_id, c.name AS cabinet, c.site_id, s.name AS site, "
+                         "(SELECT n.id FROM snapshots n WHERE n.cabinet_id=e.cabinet_id AND (n.device_event_id=e.device_event_id "
+                         " OR (e.snapshot!='' AND n.name=e.snapshot)) LIMIT 1) AS snapshot_id " + base +
+                         " ORDER BY " + by + " LIMIT ? OFFSET ?", a + [lim, off])
+        counts = {r["level"]: r["n"] for r in self.db.q("SELECT e.level, COUNT(*) n " + base + " GROUP BY e.level", a)}
+        return {"events": [dict(r) for r in rows], "counts": counts, "total": sum(counts.values()), "limit": lim, "offset": off}
+
     def live_picture_get(self, ctx, d):
         c = self.cab(ctx, ctx["args"][0])
         need(ingest.effective_config(self.db, c)["live_picture"]["enabled"], "The live picture is switched off.", 404)
@@ -885,10 +950,18 @@ class App:
         if ctx["query"].get("site_id"):
             q += " AND c.site_id=?"
             a.append(int(ctx["query"]["site_id"]))
+        if ctx["query"].get("cabinet_id"):
+            q += " AND c.id=?"
+            a.append(int(ctx["query"]["cabinet_id"]))
         return self.db.q(q + " ORDER BY c.site_id, c.name LIMIT 500", a)
 
     def live_lease(self, ctx, d):
-        rows = self._live_rows({**ctx, "query": {"site_id": d["site_id"]} if d.get("site_id") else {}})
+        qy = {}
+        if d.get("site_id"):
+            qy["site_id"] = d["site_id"]
+        if d.get("cabinet_id"):
+            qy["cabinet_id"] = d["cabinet_id"]
+        rows = self._live_rows({**ctx, "query": qy})
         ids = [r["id"] for r in rows]
         if isinstance(d.get("cabinets"), list):
             want = {int(i) for i in d["cabinets"]}
@@ -975,7 +1048,8 @@ class App:
         info = live.lease_info(self.db, cab["id"], ctx["now"])
         if info["active"]:
             live.store(self.db, cab, data, ctx["now"])
-        return {"ok": True, "stored": info["active"], "live": info, "server_time": ctx["now"]}
+        return {"ok": True, "stored": info["active"], "live": info, "server_time": ctx["now"],
+                "camera": live.camera_info_for_device(self.db, cab["id"], ctx["now"])}
 
     def dev_snapshot(self, ctx, d):
         q, cab, raw = ctx["query"], ctx["cab"], ctx["raw"]
@@ -1012,10 +1086,13 @@ class App:
         need(raw[:3] == b"\xff\xd8\xff", "A JPEG picture is required.")
         on = ingest.effective_config(self.db, cab)["live_picture"]["enabled"]
         info = live.lease_info(self.db, cab["id"], ctx["now"])
-        if on and info["active"]:
+        watching = live.camera_active(self.db, cab["id"], ctx["now"])     # only while someone runs "View Live Camera"
+        if on and watching:
+            live.camera_picture_arrived(self.db, cab["id"], ctx["now"])
             path = live.picture_path(self.data_dir, cab["org_id"], cab["id"])
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path + ".tmp", "wb") as f:
                 f.write(raw)
             os.replace(path + ".tmp", path)
-        return {"ok": True, "stored": bool(on and info["active"]), "live": info}
+        return {"ok": True, "stored": bool(on and watching), "live": info,
+                "camera": live.camera_info_for_device(self.db, cab["id"], ctx["now"])}

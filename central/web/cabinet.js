@@ -1,102 +1,192 @@
 "use strict";
-// One cabinet: current state, alerts, history charts, events, evidence clips, device and actions.
+// One cabinet: header with the live-camera button and actions, then one tab at a time.
+// Live sensor readings appear only here, in the "Live sensors" tab.
 const ID = new URLSearchParams(location.search).get("id");
-let HOURS = 48, D = null, R = null;
-const PERIODS = [[24, "24 hours"], [48, "2 days"], [168, "7 days"], [720, "30 days"], [8760, "1 year"]];
+let D = null, HOURS = 48, LIVE_T = null, LEASE_T = null, TABS = null;
+const PERIODS = [[24, "24 h"], [48, "2 days"], [168, "7 days"], [720, "30 days"], [8760, "1 year"]];
+const ORDER = ["camera", "audio", "door", "climate", "call", "pi", "expiry"];
+const kv = (rows) => h("dl", { class: "kv" }, rows.filter(Boolean).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v == null || v === "" ? "–" : v)]));
 
-function alertRow(a, msg) {
-  const act = [];
-  if (can("operator")) {
-    if (a.state === "open") act.push(h("button", { onclick: guard(msg, async () => { await api("POST", "/api/alerts/" + a.id + "/acknowledge", { note: prompt("Note (optional)") || "" }); await load(); }) }, "Acknowledge"));
-    act.push(h("button", { onclick: guard(msg, async () => { await api("POST", "/api/alerts/" + a.id + "/false-alarm", { value: true }); flash(msg, "Marked as a false alarm."); }) }, "False alarm"));
-    act.push(h("button", { onclick: guard(msg, async () => { await api("POST", "/api/alerts/" + a.id + "/resolve", { note: prompt("How was it fixed? (optional)") || "" }); await load(); }) }, "Resolve"));
-  }
-  return h("tr", {}, h("td", {}, badge(SEV(a.severity), a.severity)), h("td", {}, h("strong", {}, a.title), h("div", { class: "small mut" }, a.detail)),
-    h("td", {}, a.state), h("td", {}, fmtTime(a.opened_at)), h("td", {}, act));
-}
-
-async function runCmd(type, args, msg) {
+async function runCmd(type, args, what) {
   await api("POST", "/api/commands", { type, args, targets: { cabinets: [Number(ID)] } });
-  flash(msg, "Sent. The cabinet runs it at its next contact" + (D.config_effective.command_poll_seconds ? " (within about " + D.config_effective.command_poll_seconds + " s)." : " (within " + D.config_effective.report_minutes + " minutes)."));
+  const c = D.config_effective;
+  toast(what + " sent. The cabinet runs it at its next contact (within about " + (c.command_poll_seconds ? c.command_poll_seconds + " seconds" : c.report_minutes + " minutes") + ").");
 }
 
-function maintenance(list, msg) {
-  const kind = h("select", { "aria-label": "Kind" }, [["visit", "Visit"], ["task", "Task (needs a date)"], ["note", "Note"], ["pads_replaced", "Pads replaced"], ["battery_replaced", "Battery replaced"], ["self_test", "Self-test checked"]].map(([v, t]) => h("option", { value: v }, t)));
-  const note = h("input", { placeholder: "Note", "aria-label": "Note", size: 30 }), due = h("input", { type: "date", "aria-label": "Due date" });
-  const add = can("operator") ? h("div", { class: "toolbar" }, kind, note, due, h("button", { onclick: guard(msg, async () => {
-    await api("POST", "/api/cabinets/" + ID + "/maintenance", { kind: kind.value, note: note.value, due_date: due.value }); await load(); }) }, "Add")) : null;
-  return h("div", { class: "card" }, list.length ? h("table", {}, h("tbody", {}, list.map((m) => h("tr", {}, h("td", {}, fmtTime(m.ts)), h("td", {}, m.kind.replace("_", " ")),
-    h("td", {}, m.note, m.due_date ? h("div", { class: "small mut" }, "due " + m.due_date) : null), h("td", {}, m.by || ""),
-    h("td", {}, m.kind === "task" && !m.done && can("operator") ? h("button", { onclick: guard(msg, async () => { await api("POST", "/api/maintenance/" + m.id + "/done", {}); await load(); }) }, "Mark done") : (m.done ? "done" : "")))))) :
-    h("div", { class: "empty" }, "Nothing logged yet"), add);
+// ---- header
+function header() {
+  const c = D.cabinet, s = D.state;
+  const items = [];
+  if (can("operator")) items.push({ label: "Take a picture now", icon: "image", onClick: guard(null, () => runCmd("take_snapshot", {}, "Picture request")) },
+    { label: "Record a 30 s clip", icon: "camera", onClick: guard(null, () => runCmd("record_clip", { seconds: 30 }, "Clip request")) },
+    { label: "Report now", icon: "pulse", onClick: guard(null, () => runCmd("sync_now", {}, "Report request")) },
+    { label: "Send a test alert", icon: "bell", onClick: guard(null, () => runCmd("send_test_alert", {}, "Test alert")) });
+  items.push({ label: "Download readings (CSV, 30 days)", icon: "download", onClick: () => { location.href = "/api/reports/readings.csv?cabinet_id=" + c.id + "&hours=720"; } });
+  if (can("admin")) items.push({ label: "Edit settings", icon: "config", onClick: () => { location.href = "/config?cabinet=" + c.id; } },
+    { label: "Restart the monitor", icon: "stop", danger: true, onClick: guard(null, async () => {
+      if (await confirmDlg("Restart the monitor program on " + c.name + "? It is back within about a minute.", { ok: "Restart", danger: true })) await runCmd("restart_monitor", {}, "Restart");
+    }) });
+  const more = dropdown(h("button", { type: "button" }, "Actions", icon("down")), items);
+  return pageHead(c.name, {
+    crumbs: [h("a", { href: "/fleet" }, "Cabinets"), " / ", h("a", { href: "/site?id=" + c.site_id }, s.site)],
+    sub: [c.location, c.aed_model ? c.aed_model + (c.aed_serial ? " · " + c.aed_serial : "") : ""].filter(Boolean).join(" · ") || null,
+    badges: [badge(cabHealth(s), HEALTH[cabHealth(s)]), statusBadge(s), connBadge(s.connection), s.maintenance ? badge("info", "Maintenance mode") : null],
+    actions: [can("operator") ? cameraButton(c, { primary: true }) : null, more] });
 }
 
-function charts(rows) {
-  const c = D.config_effective, pct = rows.map((r) => ({ ...r, share: r.ready_share == null ? null : r.ready_share * 100 }));
-  const one = (title, o) => h("div", { class: "card" }, h("h3", {}, title), lineChart(pct, { title, ...o }));
-  return h("div", { class: "grid two" },
-    one("Cabinet temperature (°C, average with lowest–highest range)", { key: "temp_avg", lo: "temp_min", hi: "temp_max", unit: "°", dec: 1, limit: 50 }),
-    one("Cabinet humidity (%)", { key: "hum_avg", hi: "hum_max", unit: "%", dec: 0, min: 0, max: 100, limit: 95 }),
-    one("AED ready (% of the period with a green status)", { key: "share", unit: "%", dec: 0, min: 0, max: 100 }),
-    one("Beeps heard per report", { key: "beeps", dec: 0, min: 0, bars: true }),
-    one("Wi-Fi signal (dBm)", { key: "wifi", dec: 0, unit: "" }),
-    one("Pi temperature (°C)", { key: "cpu_temp", dec: 0, unit: "°", limit: 80 }));
+// ---- overview
+function alertCard(a) {
+  const act = can("operator") ? h("div", { class: "toolbar" },
+    a.state === "open" ? h("button", { class: "sm", type: "button", onclick: guard(null, async () => {
+      const n = await promptDlg("Acknowledge alert", "Note (optional)", { ok: "Acknowledge" }); if (n === null) return;
+      await api("POST", "/api/alerts/" + a.id + "/acknowledge", { note: n }); toast("Alert acknowledged."); await reload(); }) }, "Acknowledge") : null,
+    h("button", { class: "sm", type: "button", onclick: guard(null, async () => {
+      const n = await promptDlg("Resolve alert", "How was it fixed? (optional)", { ok: "Resolve" }); if (n === null) return;
+      await api("POST", "/api/alerts/" + a.id + "/resolve", { note: n }); toast("Alert resolved."); await reload(); }) }, "Resolve"),
+    h("button", { class: "sm ghost", type: "button", onclick: guard(null, async () => { await api("POST", "/api/alerts/" + a.id + "/false-alarm", { value: true }); toast("Marked as a false alarm."); }) }, "False alarm")) : null;
+  return h("div", { class: "card alert a-" + SEV(a.severity) }, h("div", { class: "badges" }, badge(SEV(a.severity), LEVEL_WORD[SEV(a.severity)]), badge(a.state === "open" ? "warning" : "info", a.state === "open" ? "Open" : "Acknowledged")),
+    h("h3", {}, a.title), h("p", { class: "small mut" }, a.detail, " · opened " + fmtTime(a.opened_at)), act);
 }
-
-function table(rows) {
-  return h("details", {}, h("summary", {}, "Show the readings as a table"),
-    h("div", { class: "card" }, h("table", {}, h("thead", {}, h("tr", {}, ["Time", "Status", "Ready %", "Temp °C", "Humidity %", "Beeps", "Door"].map((t) => h("th", {}, t)))),
-      h("tbody", {}, rows.slice(-200).reverse().map((r) => h("tr", {}, h("td", {}, fmtTime(r.ts)), h("td", {}, STATUS_TEXT[r.status] || r.status || "–"),
-        h("td", {}, r.ready_share == null ? "–" : num(r.ready_share * 100, 0)), h("td", {}, num(r.temp_avg)), h("td", {}, num(r.hum_avg, 0)), h("td", {}, nz(r.beeps, "–")), h("td", {}, r.door || "–")))))));
-}
-
-async function render() {
-  const msg = h("div", { role: "status" }), c = D.cabinet, s = D.state, dev = D.device;
-  const [ev, cl, sn, mt] = await Promise.all([api("GET", "/api/cabinets/" + ID + "/events?limit=40"), api("GET", "/api/cabinets/" + ID + "/clips"),
-    api("GET", "/api/cabinets/" + ID + "/snapshots?limit=12"), api("GET", "/api/cabinets/" + ID + "/maintenance")]);
-  const lvl = s.status_level === "ok" ? "ok" : s.status_level || "unknown";
-  const tabs = h("div", { class: "tabs", role: "group", "aria-label": "Period" }, PERIODS.map(([hr, t]) =>
-    h("button", { "aria-pressed": String(hr === HOURS), onclick: async () => { HOURS = hr; await reloadReadings(); } }, t)));
-  const actions = can("operator") ? h("div", { class: "toolbar" },
-    h("button", { onclick: guard(msg, () => runCmd("take_snapshot", {}, msg)) }, "Take snapshot"),
-    h("button", { onclick: guard(msg, () => runCmd("record_clip", { seconds: 30 }, msg)) }, "Record 30 s clip"),
-    h("button", { onclick: guard(msg, () => runCmd("sync_now", {}, msg)) }, "Report now"),
-    h("button", { onclick: guard(msg, () => runCmd("send_test_alert", {}, msg)) }, "Send test alert"),
-    can("admin") ? h("button", { class: "danger", onclick: guard(msg, async () => { if (confirm("Restart the monitor program on this cabinet?")) await runCmd("restart_monitor", {}, msg); }) }, "Restart monitor") : null) : null;
-  clear($("#main")).append(
-    h("p", { class: "small" }, h("a", { href: "/" }, "← Fleet")),
-    h("h1", {}, c.name), h("p", { class: "sub" }, s.site + (c.location ? " · " + c.location : "") + (c.aed_model ? " · " + c.aed_model + (c.aed_serial ? " " + c.aed_serial : "") : "")),
-    h("div", {}, connBadge(s.connection), " ", s.status ? badge(lvl, STATUS_TEXT[s.status] || s.status) : null, " ", s.maintenance ? badge("info", "Maintenance mode") : null),
-    h("p", { class: "mut" }, "Last report " + (s.last_report_at ? ago(s.last_report_at) + " (" + fmtTime(s.last_report_at) + ")" : "never") + (s.detail ? " · " + s.detail : "")),
-    msg, actions,
-    D.alerts.length ? [h("h2", {}, "Open alerts"), h("div", { class: "card" }, h("table", {}, h("tbody", {}, D.alerts.map((a) => alertRow(a, msg)))))] : null,
-    h("h2", {}, "History"), tabs, h("div", { id: "charts" }), h("div", { id: "tbl" }),
-    h("h2", {}, "Recent events"),
-    h("div", { class: "card" }, ev.events.length ? h("table", {}, h("tbody", {}, ev.events.map((e) => h("tr", {}, h("td", {}, fmtTime(e.ts)), h("td", {}, badge(e.level === "ok" ? "ok" : SEV(e.level), e.level)), h("td", {}, e.message))))) : h("div", { class: "empty" }, "No events yet")),
-    h("h2", {}, "Pictures"),
-    h("div", { class: "card" }, sn.snapshots.length ? h("div", { class: "gallery" }, sn.snapshots.map((p) => h("a", { class: "thumb", href: "/api/snapshots/" + p.id + "/image", target: "_blank", rel: "noopener", "aria-label": "Picture " + fmtTime(p.ts) },
-      h("img", { loading: "lazy", alt: "", src: "/api/snapshots/" + p.id + "/image" }), h("span", { class: "cap" }, fmtTime(p.ts) + (p.message ? " · " + p.message : ""))))) :
-      h("div", { class: "empty" }, "No pictures yet. One is uploaded each time the AED status changes."), h("p", { class: "small" }, h("a", { href: "/site?id=" + c.site_id }, "All pictures of this site"))),
-    h("h2", {}, "Maintenance"), maintenance(mt.entries, msg),
-    h("h2", {}, "Reports"), h("p", {}, h("a", { class: "btn", href: "/api/reports/readings.csv?cabinet_id=" + c.id + "&hours=720", download: "readings.csv" }, "Download readings, last 30 days (CSV)")),
-    h("h2", {}, "Evidence clips"),
-    h("div", { class: "card" }, cl.clips.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Started", "Reason", "Length", "Frames", "Size", ""].map((t) => h("th", {}, t)))),
-      h("tbody", {}, cl.clips.map((k) => h("tr", {}, h("td", {}, fmtTime(k.started_at)), h("td", {}, k.reason), h("td", {}, Math.round(k.duration || 0) + " s"), h("td", {}, k.frames),
-        h("td", {}, (k.size / 1e6).toFixed(1) + " MB"), h("td", {}, h("a", { href: "/api/clips/" + k.id + "/download", download: "" }, "Download (zip of JPEG frames)")))))) : h("div", { class: "empty" }, "No clips yet. Clips are recorded on a schedule and when a trigger fires.")),
-    h("h2", {}, "Device and configuration"),
+function viewOverview(p) {
+  const c = D.cabinet, s = D.state;
+  const exp = (d) => (d == null ? "–" : d >= 0 ? d + " days left" : "Expired");
+  p.append(D.alerts.length ? block("Open alerts", h("div", { class: "grid" }, D.alerts.map(alertCard))) : null,
     h("div", { class: "grid two" },
-      h("div", { class: "card" }, h("h3", {}, "Device"), dev ? h("dl", { class: "kv" }, [["Key", dev.key_prefix + "…"], ["Enrolled", fmtTime(dev.enrolled_at)], ["Software", dev.fw_version || "–"],
-        ["Last address", dev.last_ip || "–"], ["Clock offset", Math.round(dev.clock_skew) + " s"], ["Configuration", D.config_applied ? "applied (v" + c.config_version + ")" : "waiting for the cabinet (v" + c.config_version + ")"]].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])) : h("p", { class: "mut" }, "No device enrolled yet. Create an enrolment code under Configuration.")),
-      h("div", { class: "card" }, h("h3", {}, "Effective settings"), h("pre", { class: "mono" }, JSON.stringify(D.config_effective, null, 2)), can("admin") ? h("a", { href: "/config?cabinet=" + c.id }, "Edit in Configuration") : null)));
-  await reloadReadings();
+      block("Status", h("div", { class: "card" }, kv([["AED status", statusBadge(s)], ["Detail", s.detail], ["Connection", connBadge(s.connection)],
+        ["Last report", s.last_report_at ? ago(s.last_report_at) + " · " + fmtTime(s.last_report_at) : "never"],
+        ["Cabinet air", s.temp != null ? num(s.temp) + " °C · " + num(s.humidity, 0) + " % humidity" : null], ["Door", s.door]]))),
+      block("Cabinet", h("div", { class: "card" }, kv([["Site", h("a", { href: "/site?id=" + c.site_id }, s.site)], ["Location", c.location], ["AED model", c.aed_model], ["Serial number", c.aed_serial],
+        ["Pads", (c.pads_expiry || "–") + " · " + exp(s.pads_days)], ["Battery", (c.battery_expiry || "–") + " · " + exp(s.battery_days)]])))));
 }
 
-async function reloadReadings() {
-  document.querySelectorAll(".tabs button").forEach((b, i) => b.setAttribute("aria-pressed", String(PERIODS[i][0] === HOURS)));
-  R = await api("GET", "/api/cabinets/" + ID + "/readings?hours=" + HOURS);
-  clear($("#charts")).append(charts(R.rows));
-  clear($("#tbl")).append(table(R.rows));
+// ---- live sensors (only on this page)
+function liveCard(c, blk) {
+  const val = c.value == null ? "–" : String(c.value);
+  return h("div", { class: "card lc h-" + c.level, role: "group", "aria-label": c.label + ": " + (c.text || val) },
+    h("div", { class: "lc-top" }, h("span", { class: "lc-label" }, c.label), badge(c.level, c.level === "unknown" && !["No data", "No sensor", "Not set up"].includes(c.text) ? "Stale" : c.text)),
+    h("div", { class: "lc-val" }, val, c.unit ? h("span", { class: "unit" }, " " + c.unit) : null),
+    h("div", { class: "small mut" }, c.detail || " "),
+    c.spark && c.spark.length > 1 ? sparkline(c.spark, c.level) : h("div", { class: "spark-gap" }),
+    h("div", { class: "xs mut" }, blk.source === "live" ? "Updated " + secAgo(blk.age) : "From the last report, " + secAgo(blk.age)));
+}
+async function lease() { try { await api("POST", "/api/live/lease", { cabinet_id: Number(ID) }); } catch (e) { if (e.message === "login") throw e; } }
+function viewLive(p) {
+  const bar = h("div", { class: "livebar", role: "status" }, h("span", { class: "pulse idle", "aria-hidden": "true" }), h("span", { id: "livetext" }, "Asking the cabinet to send live readings…"));
+  const grid = h("div", { class: "lcards" });
+  p.append(bar, grid, h("p", { class: "small mut" }, "While this page is open the cabinet sends its sensor readings every few seconds. It joins within about a minute."));
+  let fails = 0;
+  const poll = async () => {
+    if (document.hidden) return;
+    try {
+      const r = await api("GET", "/api/live?cabinet_id=" + ID), b = r.cabinets[0]; fails = 0;
+      if (!b) return;
+      const live = b.source === "live" && !b.stale;
+      bar.querySelector(".pulse").classList.toggle("idle", !live);
+      $("#livetext").textContent = live ? "Live · new readings every " + r.push_interval + " s" : b.stale ? "Not live · the values may be old" : "Waiting for live readings · showing the last report";
+      clear(grid).append(...ORDER.map((k) => b.cards.find((c) => c.key === k)).filter(Boolean).map((c) => liveCard(c, b)));
+    } catch (e) { if (e.message !== "login" && ++fails > 2) $("#livetext").textContent = "Connection to the platform lost: " + e.message; }
+  };
+  poll(); LIVE_T = setInterval(poll, 3000);
 }
 
-async function load() { D = await api("GET", "/api/cabinets/" + ID); await render(); }
-(async () => { await boot("fleet"); if (!ID) { location.href = "/"; return; } await load(); setInterval(() => { if (!document.hidden) load().catch(() => {}); }, 120000); })();
+// ---- history
+function viewHistory(p) {
+  const charts = h("div"), tbl = h("div");
+  const draw = async () => {
+    const R = await api("GET", "/api/cabinets/" + ID + "/readings?hours=" + HOURS);
+    const rows = R.rows.map((r) => Object.assign({}, r, { share: r.ready_share == null ? null : r.ready_share * 100 }));
+    const one = (title, o) => h("div", { class: "card chartcard" }, h("h4", {}, title), lineChart(rows, Object.assign({ title }, o)));
+    clear(charts).append(h("div", { class: "grid two" },
+      one("Cabinet temperature (°C, average and range)", { key: "temp_avg", lo: "temp_min", hi: "temp_max", unit: "°", dec: 1, limit: 50 }),
+      one("Cabinet humidity (%)", { key: "hum_avg", hi: "hum_max", unit: "%", dec: 0, min: 0, max: 100, limit: 95 }),
+      one("AED ready (% of the time)", { key: "share", unit: "%", dec: 0, min: 0, max: 100 }),
+      one("Beeps heard", { key: "beeps", dec: 0, min: 0, bars: true }),
+      one("Wi-Fi signal (dBm)", { key: "wifi", dec: 0 }),
+      one("Pi temperature (°C)", { key: "cpu_temp", dec: 0, unit: "°", limit: 80 })));
+    clear(tbl).append(h("details", {}, h("summary", {}, "Show the readings as a table"),
+      rows.length ? table(["Time", "Status", "Ready %", "Temp °C", "Humidity %", "Beeps", "Door"], rows.slice(-200).reverse().map((r) => [fmtTime(r.ts), STATUS_TEXT[r.status] || r.status || "–",
+        r.share == null ? "–" : num(r.share, 0), num(r.temp_avg), num(r.hum_avg, 0), nz(r.beeps, "–"), r.door || "–"])) : h("div", { class: "empty" }, "No readings in this period")));
+  };
+  p.append(h("div", { class: "toolbar" }, seg(PERIODS, HOURS, (v) => { HOURS = v; draw().catch((e) => toast(e.message, "err")); }, "Period")), charts, tbl);
+  return draw();
+}
+
+// ---- pictures and clips
+async function viewPictures(p) {
+  let list = [];
+  const box = h("div"), more = h("button", { type: "button", hidden: true }, "Show older pictures");
+  const load = async () => {
+    const r = await api("GET", "/api/cabinets/" + ID + "/snapshots?limit=48" + (list.length ? "&before=" + list[list.length - 1].ts : ""));
+    list = list.concat(r.snapshots); more.hidden = r.snapshots.length < 48;
+    clear(box).append(gallery(list, "No pictures yet. One is taken each time the AED status changes."));
+  };
+  more.addEventListener("click", guard(null, load));
+  const cl = await api("GET", "/api/cabinets/" + ID + "/clips");
+  await load();
+  p.append(block("Pictures", h("div", {}, box, h("p", {}, more)), { side: can("operator") ? h("button", { class: "sm", type: "button", onclick: guard(null, () => runCmd("take_snapshot", {}, "Picture request")) }, icon("image"), "Take a picture now") : null }),
+    block("Evidence clips", cl.clips.length ? table(["Started", "Reason", "Length", "Size", ""], cl.clips.map((k) => [fmtTime(k.started_at), k.reason, Math.round(k.duration || 0) + " s",
+      (k.size / 1e6).toFixed(1) + " MB", h("a", { class: "btn sm", href: "/api/clips/" + k.id + "/download", download: "" }, icon("download"), "Download")]))
+      : h("div", { class: "card" }, h("div", { class: "empty" }, "No clips. Clips are off unless an administrator switches them on.")), { sub: "Clips are zip files of JPEG frames." }));
+}
+
+// ---- maintenance
+const KINDS = [["visit", "Visit"], ["task", "Task to do"], ["note", "Note"], ["pads_replaced", "Pads replaced"], ["battery_replaced", "Battery replaced"], ["self_test", "Self-test checked"]];
+const KIND = Object.fromEntries(KINDS);
+async function viewMaintenance(p) {
+  const mt = await api("GET", "/api/cabinets/" + ID + "/maintenance");
+  let form = null;
+  if (can("operator")) {
+    const kind = h("select", { id: "m_kind" }, KINDS.map(([v, t]) => h("option", { value: v }, t)));
+    const note = h("input", { id: "m_note", placeholder: "What was done or needs doing" }), due = h("input", { id: "m_due", type: "date" });
+    const dueField = h("div", { class: "field", hidden: true }, h("label", { for: "m_due" }, "Due date"), due);
+    kind.addEventListener("change", () => { dueField.hidden = kind.value !== "task"; });
+    form = h("form", { class: "card form", onsubmit: (e) => e.preventDefault() },
+      h("div", { class: "grid three" }, h("div", { class: "field" }, h("label", { for: "m_kind" }, "Kind"), kind), h("div", { class: "field" }, h("label", { for: "m_note" }, "Note"), note), dueField),
+      h("div", { class: "formfoot" }, h("button", { class: "primary", type: "submit", onclick: guard(null, async () => {
+        await api("POST", "/api/cabinets/" + ID + "/maintenance", { kind: kind.value, note: note.value, due_date: kind.value === "task" ? due.value : "" }); toast("Logged."); await show(); }) }, "Add to log")));
+  }
+  p.append(form ? block("Add an entry", form) : null,
+    block("Log", mt.entries.length ? table(["Date", "Kind", "Note", "By", ""], mt.entries.map((m) => [fmtTime(m.ts), KIND[m.kind] || m.kind,
+      h("div", {}, m.note || "–", m.due_date ? h("div", { class: "small mut" }, "Due " + m.due_date) : null), m.by || "–",
+      m.kind === "task" ? (m.done ? badge("ok", "Done") : can("operator") ? h("button", { class: "sm", type: "button", onclick: guard(null, async () => { await api("POST", "/api/maintenance/" + m.id + "/done", {}); toast("Marked done."); await show(); }) }, "Mark done") : badge("warning", "To do")) : ""]))
+      : h("div", { class: "card" }, h("div", { class: "empty" }, "Nothing logged yet."))));
+}
+
+// ---- device
+function viewDevice(p) {
+  const c = D.cabinet, dev = D.device;
+  p.append(h("div", { class: "grid two" },
+    block("Monitor device", h("div", { class: "card" }, dev ? kv([["Key", dev.key_prefix + "…"], ["Enrolled", fmtTime(dev.enrolled_at)], ["Software", dev.fw_version], ["Last address", dev.last_ip],
+      ["Clock offset", Math.round(dev.clock_skew || 0) + " s"], ["Settings", D.config_applied ? badge("ok", "Applied (version " + c.config_version + ")") : badge("warning", "Waiting for the cabinet (version " + c.config_version + ")")]])
+      : h("div", { class: "empty" }, "No device enrolled yet. An administrator creates an enrolment code under Configuration."))),
+    block("Effective settings", h("div", { class: "card" }, h("pre", { class: "mono" }, JSON.stringify(D.config_effective, null, 2))),
+      { side: can("admin") ? h("a", { href: "/config?cabinet=" + c.id }, "Edit →") : null })));
+}
+
+async function show() {
+  clearInterval(LIVE_T); LIVE_T = null;
+  const p = clear($("#panel")), k = TABS.current();
+  try {
+    if (k === "overview") viewOverview(p); else if (k === "live") viewLive(p); else if (k === "history") await viewHistory(p);
+    else if (k === "events") p.append(eventsBrowser({ cabinetId: ID, since: 30 })); else if (k === "pictures") await viewPictures(p);
+    else if (k === "maintenance") await viewMaintenance(p); else viewDevice(p);
+  } catch (e) { if (e.message !== "login") p.append(h("div", { class: "msg err", role: "alert" }, e.message)); }
+}
+async function reload() {
+  D = await api("GET", "/api/cabinets/" + ID);
+  $(".pagehead").replaceWith(header());
+  if (TABS.current() === "overview" || TABS.current() === "device") await show();
+}
+(async () => {
+  await boot("fleet");
+  if (!ID) { location.href = "/fleet"; return; }
+  D = await api("GET", "/api/cabinets/" + ID);
+  document.title = D.cabinet.name + " · AED Central";
+  TABS = tabbar([["overview", "Overview"], ["live", "Live sensors"], ["history", "History"], ["events", "Events"], ["pictures", "Pictures"], ["maintenance", "Maintenance"], ["device", "Device"]], show, { label: "Cabinet sections" });
+  clear($("#main")).append(header(), TABS.el, tabpanel("x"));
+  await show();
+  // While the page is open the cabinet is kept in fast contact, so the live tab and the camera answer quickly.
+  await lease(); LEASE_T = setInterval(() => { if (!document.hidden) lease(); }, 30000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) lease(); });
+  setInterval(() => { if (!document.hidden && !CAM.dialog) reload().catch(() => {}); }, 120000);
+})().catch((e) => { if (e.message !== "login") clear($("#main")).append(h("div", { class: "msg err", role: "alert" }, e.message)); });

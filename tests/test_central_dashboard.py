@@ -338,47 +338,87 @@ class AgentSnapshotAndLiveTests(AgentCase):
         self.assertEqual(self.tr.calls.count("/api/v1/device/poll"), n)
 
 
-class LivePictureTests(FleetCase):
+class CameraTests(FleetCase):
+    """ "View Live Camera": off unless allowed, operator+, one feed per user, 30 s after the first picture, then it stops."""
     def pic(self, key, now, raw=JPEG):
         return self.device_post(key, "/api/v1/device/live-picture", None, now=now, raw=raw)
 
-    def enable(self):
-        self.api("PUT", "/api/org/settings", {"default_config": {"live_picture": {"enabled": True, "interval_seconds": 5}}})
+    def allow(self, cab=None):
+        if cab:
+            self.api("PUT", "/api/cabinets/%d" % cab, {"config": {"live_picture": {"enabled": True}}})
+        else:
+            self.api("PUT", "/api/org/settings", {"default_config": {"live_picture": {"enabled": True}}})
 
-    def test_off_by_default_nothing_stored(self):
-        self.api("POST", "/api/live/lease", {})
-        code, r = self.pic(self.k1, T0 + 1)
-        self.assertEqual((code, r["stored"]), (200, False))
-        self.api("GET", "/api/cabinets/%d/live.jpg" % self.c1, now=T0 + 2, expect=404)
-        blk = [c for c in self.api("GET", "/api/live", now=T0 + 2)["cabinets"] if c["name"] == "A1"][0]
-        self.assertFalse(blk["picture"]["enabled"])
+    def test_refused_when_not_allowed(self):
+        r = self.api("POST", "/api/cabinets/%d/camera/start" % self.c1, {}, expect=409)
+        self.assertIn("switched off", r["error"])
+        self.assertFalse(self.api("GET", "/api/cabinets/%d/camera" % self.c1)["allowed"])
 
-    def test_needs_setting_and_lease(self):
-        self.enable()
-        self.assertFalse(self.pic(self.k1, T0 + 1)[1]["stored"])           # no lease yet
-        self.api("POST", "/api/live/lease", {})
-        self.assertTrue(self.pic(self.k1, T0 + 2)[1]["stored"])
-        self.assertEqual(self.api("GET", "/api/cabinets/%d/live.jpg" % self.c1, now=T0 + 3), JPEG)
-        blk = [c for c in self.api("GET", "/api/live", now=T0 + 4)["cabinets"] if c["name"] == "A1"][0]
-        self.assertTrue(blk["picture"]["enabled"])
-        self.assertIsNotNone(blk["picture"]["age"])      # age uses the file time, which the fake test clock cannot move
+    def test_viewers_cannot_start_it(self):
+        self.allow()
+        self.add_user("viewer@a.test", "viewer")
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.c1, {}, as_user="viewer@a.test", expect=403)
+        self.assertFalse(self.api("GET", "/api/cabinets/%d/camera" % self.c1, as_user="viewer@a.test")["can_start"])
+
+    def test_connecting_then_live_for_30_s_then_ended(self):
+        self.allow()
+        st = self.api("POST", "/api/cabinets/%d/camera/start" % self.c1, {}, now=T0)
+        self.assertEqual(st["state"], "connecting")
+        code, resp = self.device_post(self.k1, "/api/v1/device/poll", {"config_version": 0}, now=T0 + 3)
+        self.assertTrue(resp["camera"]["active"])                       # the Pi learns about it at its next contact
+        self.assertTrue(resp["live"]["active"])                         # ... and switches to its quick mode
+        self.assertTrue(self.pic(self.k1, T0 + 5)[1]["stored"])
+        st = self.api("GET", "/api/cabinets/%d/camera" % self.c1, now=T0 + 6)
+        self.assertEqual((st["state"], st["seconds_left"]), ("live", 29))
+        self.assertIn("picture", st)
+        self.assertEqual(self.api("GET", "/api/cabinets/%d/live.jpg" % self.c1, now=T0 + 6), JPEG)
+        self.assertEqual(self.api("GET", "/api/cabinets/%d/camera" % self.c1, now=T0 + 36)["state"], "ended")
+        self.assertFalse(self.pic(self.k1, T0 + 37)[1]["stored"])        # after 30 s pictures are refused
+        self.assertFalse(self.device_post(self.k1, "/api/v1/device/poll", {}, now=T0 + 38)[1]["camera"]["active"])
+
+    def test_stop_early(self):
+        self.allow()
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.c1, {}, now=T0)
+        self.pic(self.k1, T0 + 2)
+        self.assertEqual(self.api("POST", "/api/cabinets/%d/camera/stop" % self.c1, {}, now=T0 + 10)["state"], "ended")
+        self.assertFalse(self.pic(self.k1, T0 + 11)[1]["stored"])
+
+    def test_no_answer_ends_after_connect_timeout(self):
+        self.allow()
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.c1, {}, now=T0)
+        st = self.api("GET", "/api/cabinets/%d/camera" % self.c1, now=T0 + live.CAMERA_CONNECT + 1)
+        self.assertEqual((st["state"], st["reason"]), ("ended", "no_answer"))
+
+    def test_one_feed_per_user_starting_another_stops_the_first(self):
+        self.allow()
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.c1, {}, now=T0)
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.c3, {}, now=T0 + 1)
+        self.assertEqual(self.api("GET", "/api/cabinets/%d/camera" % self.c1, now=T0 + 2)["state"], "off")
+        self.assertFalse(self.device_post(self.k1, "/api/v1/device/poll", {}, now=T0 + 2)[1]["camera"]["active"])
+        self.assertTrue(self.device_post(self.k3, "/api/v1/device/poll", {}, now=T0 + 2)[1]["camera"]["active"])
+
+    def test_allowed_for_one_cabinet_only(self):
+        self.allow(self.c1)
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.c1, {})
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.c3, {}, expect=409)
 
     def test_bad_pictures_refused(self):
-        self.enable()
+        self.allow()
         self.assertEqual(self.pic(self.k1, T0, raw=b"GIF89a")[0], 400)
         self.assertEqual(self.pic(self.k1, T0, raw=JPEG + b"z" * 400_001)[0], 413)
 
-    def test_other_org_cannot_see_it(self):
-        self.enable()
-        self.api("POST", "/api/live/lease", {})
+    def test_other_org_cannot_see_or_start_it(self):
+        self.allow()
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.c1, {})
         self.pic(self.k1, T0 + 1)
         org2, _ = __import__("central.app", fromlist=["x"]).init_org(self.db, "Org B", "b@b.test", "another long password", T0)
         self.add_user("x@b.test", "admin", org=org2)
         self.api("GET", "/api/cabinets/%d/live.jpg" % self.c1, as_user="x@b.test", expect=404)
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.c1, {}, as_user="x@b.test", expect=404)
 
     def test_old_pictures_are_deleted(self):
-        self.enable()
-        self.api("POST", "/api/live/lease", {})
+        self.allow()
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.c1, {})
         self.pic(self.k1, T0 + 1)
         path = live.picture_path(self.tmp.name, self.org, self.c1)
         self.assertTrue(os.path.isfile(path))
@@ -386,31 +426,89 @@ class LivePictureTests(FleetCase):
         self.assertFalse(os.path.isfile(path))
 
 
-class AgentLivePictureTests(AgentCase):
-    def go_live(self):
+class EventsApiTests(FleetCase):
+    def setUp(self):
+        super().setUp()
+        evs = [{"id": i, "ts": T0 - 1000 + i * 10, "level": lv, "code": "C%d" % i, "message": m}
+               for i, (lv, m) in enumerate([("info", "Door opened"), ("critical", "Red flash"), ("warning", "Beeps heard"), ("ok", "Back to ready")], 1)]
+        self.device_post(self.k1, "/api/v1/device/reports", {"reports": [report(50, T0 - 30, events=evs)]})
+        self.device_post(self.k3, "/api/v1/device/reports", {"reports": [report(51, T0 - 20, events=[
+            {"id": 1, "ts": T0 - 25, "level": "warning", "code": "X", "message": "Other cabinet"}])]})
+
+    def test_sort_by_time_and_severity(self):
+        r = self.api("GET", "/api/events")
+        self.assertEqual(r["events"][0]["message"], "Other cabinet")          # newest first
+        r = self.api("GET", "/api/events?sort=severity")
+        self.assertEqual(r["events"][0]["level"], "critical")
+        r = self.api("GET", "/api/events?order=asc")
+        self.assertEqual(r["events"][0]["message"], "Door opened")
+
+    def test_filters_and_counts(self):
+        r = self.api("GET", "/api/events?cabinet_id=%d&level=warning,critical" % self.c1)
+        self.assertEqual({e["level"] for e in r["events"]}, {"warning", "critical"})
+        self.assertEqual(r["total"], 2)
+        self.assertEqual(self.api("GET", "/api/events?q=beeps")["events"][0]["message"], "Beeps heard")
+        sid = self.db.one("SELECT id FROM sites WHERE name='Site B'")["id"]
+        self.assertEqual([e["cabinet"] for e in self.api("GET", "/api/events?site_id=%d" % sid)["events"]], ["B1"])
+        self.assertEqual(self.api("GET", "/api/events?since=%d" % (T0 - 975))["total"], 3)
+
+    def test_picture_link(self):
+        snap_post(self, self.k1, "pic-0002.jpg", event_id=2)
+        ev = [e for e in self.api("GET", "/api/events")["events"] if e["message"] == "Red flash"][0]
+        self.assertIsNotNone(ev["snapshot_id"])
+
+    def test_org_isolation_and_bad_input(self):
+        org2, _ = __import__("central.app", fromlist=["x"]).init_org(self.db, "Org B", "b@b.test", "another long password", T0)
+        self.add_user("x@b.test", "admin", org=org2)
+        self.assertEqual(self.api("GET", "/api/events", as_user="x@b.test")["total"], 0)
+        self.api("GET", "/api/events?limit=abc", expect=400)
+
+    def test_live_feed_for_one_cabinet(self):
+        r = self.api("GET", "/api/live?cabinet_id=%d" % self.c3)
+        self.assertEqual([c["name"] for c in r["cabinets"]], ["B1"])
+        self.assertEqual(self.api("POST", "/api/live/lease", {"cabinet_id": self.c3})["cabinets"], [self.c3])
+
+
+class AgentCameraTests(AgentCase):
+    def start_camera(self):
+        self.api("PUT", "/api/org/settings", {"default_config": {"live_picture": {"enabled": True}}}, now=self.t)
+        self.mon.current_jpeg = lambda *a: JPEG
+        self.t = (T0 // 1800) * 1800 + 100
+        self.advance(5)                                                    # first report: picks up the setting
+        self.api("POST", "/api/cabinets/%d/camera/start" % self.cab, {}, now=self.t)
+
+    def test_no_picture_without_a_camera_view(self):
+        self.api("PUT", "/api/org/settings", {"default_config": {"live_picture": {"enabled": True}}}, now=self.t)
         self.t = (T0 // 1800) * 1800 + 100
         self.advance(5)
-        self.api("POST", "/api/live/lease", {}, now=self.t)
-        self.advance(61)
-        self.assertTrue(self.agent.live_active())
-
-    def test_no_picture_sent_unless_enabled(self):
-        self.go_live()
-        for _ in range(6):
+        self.api("POST", "/api/live/lease", {}, now=self.t)               # someone only looks at the sensors
+        for _ in range(20):
             self.advance(5)
         self.assertNotIn("/api/v1/device/live-picture", self.tr.calls)
 
-    def test_picture_sent_when_enabled_and_watched(self):
-        self.api("PUT", "/api/org/settings", {"default_config": {"live_picture": {"enabled": True, "interval_seconds": 5}}}, now=self.t)
-        self.mon.current_jpeg = lambda *a: JPEG
-        self.t = (T0 // 1800) * 1800 + 100
-        self.advance(5)
-        self.api("POST", "/api/live/lease", {}, now=self.t)
-        self.advance(61)
-        for _ in range(8):
-            self.advance(5)
-        self.assertGreaterEqual(self.tr.calls.count("/api/v1/device/live-picture"), 3)
-        self.assertTrue(os.path.isfile(live.picture_path(self.tmp.name, self.org, self.cab)))
+    def test_pictures_flow_during_the_view_and_stop_after_30_s(self):
+        self.start_camera()
+        self.advance(61)                                                   # idle poll learns about the view
+        for _ in range(15):
+            self.advance(2)
+        n = self.tr.calls.count("/api/v1/device/live-picture")
+        self.assertGreaterEqual(n, 8)
+        self.assertEqual(self.api("GET", "/api/cabinets/%d/camera" % self.cab, now=self.t)["state"], "live")
+        for _ in range(30):
+            self.advance(2)                                                # past the 30 seconds
+        self.assertEqual(self.api("GET", "/api/cabinets/%d/camera" % self.cab, now=self.t)["state"], "ended")
+        m = self.tr.calls.count("/api/v1/device/live-picture")
+        for _ in range(10):
+            self.advance(2)
+        self.assertLessEqual(self.tr.calls.count("/api/v1/device/live-picture") - m, 1)
+
+    def test_setting_off_on_the_pi_means_no_pictures(self):
+        self.start_camera()
+        self.agent.cfg["live_picture"]["enabled"] = False
+        self.agent._camera({"active": True, "interval": 2})
+        for _ in range(5):
+            self.advance(2)
+        self.assertNotIn("/api/v1/device/live-picture", self.tr.calls)
 
 
 class PrivacyDefaultTests(unittest.TestCase):

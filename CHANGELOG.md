@@ -2,6 +2,21 @@
 
 Newest first. Version numbers match `VERSION` in `aedmon.py` (shown at the bottom of the dashboard menu).
 
+## 4.12.0 (2026-12-07)
+- **Central web app redesigned.** Same data model, routes and integrations; new presentation, navigation and interactions.
+  - **Shell:** top header with the Think Health logo, product name and a user menu (change password, log out); a sidebar with the logo and the pages (Overview, Cabinets, Events, Alerts, Configuration, Administration for admins). The hamburger collapses the sidebar to an icon rail on desktop and remembers it (browser storage); under 1024 px it opens a drawer (Esc or a tap outside closes it).
+  - **Overview** (`/`): five summary figures, then one view at a time: *Cabinet status* (cabinets by state, sensors, cabinets that need attention, pads and batteries due), *Site trends* (all sites or one site, period picker), *User activity* (audit log for administrators, alert handling for others). No live readings on the overview.
+  - **Cabinets** (`/fleet`): one table with search, site and state filters and, per cabinet, a camera button and a details link.
+  - **Cabinet page:** header with *View Live Camera* and an *Actions* menu (take a picture, record a clip, report now, test alert, CSV, edit settings, restart). Tabs: Overview, **Live sensors** (the only place live readings appear), History, Events, Pictures (and clips), Maintenance, Device. Tabs are linked to the address (`#live`), keyboard operable.
+  - **View Live Camera:** per cabinet, one feed per user at a time (starting another stops the first). The feed runs **30 seconds from the first picture**, with a visible countdown and a *Stop camera* button; closing the dialog or leaving the page stops it. Operators and administrators only; still needs `live_picture.enabled` for the cabinet (an administrator can allow it from the dialog). New `POST /api/cabinets/<id>/camera/start|stop`, `GET /api/cabinets/<id>/camera`, table `camera_sessions`. The Pi sends a picture every 2 s only while a session is live (`camera` in every device answer). The old "picture while the Live page is open" behaviour is gone; `/live` now opens the cabinet list.
+  - **Events** (`/events`, also inside cabinet and site pages): search, severity chips with counts, time range, site, sort by newest, oldest or most severe; grouped by day (or by severity); a detail dialog with the event's picture. New `GET /api/events`.
+  - **Alerts:** tabs, acknowledge and resolve with a note in a dialog, false alarm in a row menu.
+  - **Configuration:** tabs Sites, Cabinets, Groups, Commands, Default settings; adding and editing in dialogs; confirmations in dialogs. The camera setting is now "Allow View Live Camera"; the picture interval field is gone (fixed 2 s).
+  - **Administration:** reduced to Users, Alert rules, Notifications, Data retention, Platform. The audit log moved to Overview → User activity; your own password to the user menu.
+  - **Visual design:** one font (Manrope, served locally), a type scale, a neutral base with one blue accent and four status colours (normal, warning, critical, offline), always with an icon and a word; contrast at least 4.5:1 in light and dark mode. Responsive for desktop and tablet.
+- `simulate_cabinet.py --live` also answers camera sessions with test pictures.
+- Tests: camera sessions, the events API and the agent's camera handling (121 central tests). Clicked through in headless Chromium at 1440 and 820 px, light and dark.
+
 ## 4.11.0 (2026-12-07)
 - **Central dashboard** (`/`): fleet counts, open alerts by severity, trends across all cabinets (ready share, temperature with range, humidity, beeps, cabinets reporting; one measure per chart), per-site roll-up, sensor health (status light, microphone, door, climate, call button, Pi), pads and batteries due in 60 days, recent events. New `GET /api/dashboard`. The cabinet cards moved to `/fleet` ("Cabinets").
 - **Site pages** (`/site?id=`): address, time zone, notes, contacts (admin can edit), site photo and floor plan (admin upload, JPEG or PNG, 5 MB), its cabinets, trends, open alerts, events and a **picture gallery** with a viewer (keyboard and screen-reader friendly).

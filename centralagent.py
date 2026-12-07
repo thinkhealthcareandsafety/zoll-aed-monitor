@@ -209,7 +209,7 @@ class CentralAgent:
         self.rec_lock = threading.Lock()
         self.last_urgent, self.prev_status, self.prev_door, self.urgent_pending = -1e9, None, None, False
         self.last_poll = 0.0
-        self.last_pic = 0.0
+        self.last_pic, self.camera_until, self.camera_interval = 0.0, 0.0, 2
         self.live_until, self.last_live, self.idle_poll = 0.0, 0.0, None      # live lease (monotonic), last push, server-set idle poll
         self.jitter = int(uuid.uuid5(uuid.NAMESPACE_URL, c.get("apikey", "") or "x").int % 90)   # spreads the fleet
 
@@ -319,22 +319,33 @@ class CentralAgent:
             code, resp = self.transport.post("/api/v1/device/live", self.build_live())
         if code == 200:
             self._lease(resp.get("live"))
+            self._camera(resp.get("camera"))
         elif code in (401, 403):
             self.live_until = 0.0
 
+    def _camera(self, info):
+        """The platform says whether someone is running "View Live Camera" on this cabinet right now."""
+        if isinstance(info, dict):
+            self.camera_until = self.mono() + 10 if info.get("active") else 0.0
+            self.camera_interval = max(1, min(int(info.get("interval", 2)), 30))
+
     def picture_step(self):
-        """While a lease is active AND the platform setting is on, send one still every few seconds. Never stored on the Pi."""
-        lp = self.cfg.get("live_picture", {})
-        if not (lp.get("enabled") and self.live_active()) or self.mono() - self.last_pic < max(3, lp.get("interval_seconds", 8)):
+        """While a camera view runs (and the platform setting allows it), send one still every couple of seconds.
+        The view ends by itself on the platform after 30 seconds; nothing is stored on the Pi."""
+        if not self.cfg.get("live_picture", {}).get("enabled") or self.mono() >= self.camera_until:
+            return
+        if self.mono() - self.last_pic < self.camera_interval:
             return
         self.last_pic = self.mono()
         jpg = self.mon.current_jpeg()
         if not jpg or len(jpg) > LIVE_PICTURE_MAX:
             return
         try:
-            self.transport.post("/api/v1/device/live-picture", raw=jpg, ctype="image/jpeg", timeout=LIVE_TIMEOUT)
+            code, resp = self.transport.post("/api/v1/device/live-picture", raw=jpg, ctype="image/jpeg", timeout=LIVE_TIMEOUT)
         except (TransportError, TypeError):
-            pass
+            return
+        if code == 200:
+            self._camera(resp.get("camera"))
 
     def _lease(self, info):
         if isinstance(info, dict) and info.get("active"):
@@ -432,6 +443,7 @@ class CentralAgent:
         if "server_time" in resp:
             self.offset = resp["server_time"] - self.clock() if abs(resp["server_time"] - self.clock()) > 120 else 0.0
         self._lease(resp.get("live"))
+        self._camera(resp.get("camera"))
         if isinstance(resp.get("poll_seconds"), int):
             self.idle_poll = resp["poll_seconds"]
         if "config" in resp:
@@ -599,7 +611,7 @@ class CentralAgent:
                     self.tick()
                 except Exception:
                     log.exception("central agent")
-                time.sleep(1 if self.live_active() else 5)
+                time.sleep(1 if self.live_active() or self.mono() < self.camera_until else 5)
         threading.Thread(target=loop, name="central", daemon=True).start()
 
 

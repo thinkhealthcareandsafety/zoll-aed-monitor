@@ -144,6 +144,9 @@ CREATE TABLE IF NOT EXISTS maintenance_log(    -- visits, tasks and notes (Phase
     ts REAL NOT NULL, kind TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', due_date TEXT NOT NULL DEFAULT '',
     done INTEGER NOT NULL DEFAULT 0, user_id INTEGER);
 CREATE INDEX IF NOT EXISTS maint_cab ON maintenance_log(cabinet_id, ts);
+CREATE TABLE IF NOT EXISTS camera_sessions(    -- "View Live Camera": one session per user, 30 s once the first picture arrives
+    user_id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, cabinet_id INTEGER NOT NULL REFERENCES cabinets(id) ON DELETE CASCADE,
+    requested_at REAL NOT NULL, started_at REAL, until REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS call_contacts(      -- central call list (Phase 2d); emergency numbers are refused on save
     id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, site_id INTEGER REFERENCES sites(id) ON DELETE CASCADE,
     name TEXT NOT NULL, target TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0);

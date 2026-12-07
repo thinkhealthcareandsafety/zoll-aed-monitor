@@ -1,8 +1,11 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Log in · AED Central</title><link rel="stylesheet" href="/static/app.css"></head>
-<body><main class="login"><div class="card"><h1>AED Central</h1><p class="sub">Log in to the cabinet fleet.</p>
-<form id="f"><label for="e">E-mail</label><input id="e" type="email" autocomplete="username" required>
-<label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
-<p><button class="primary" type="submit">Log in</button></p><div id="m"></div></form></div></main>
+<body class="loginpage"><main class="login"><div class="card">
+<picture><source srcset="/static/img/logo-ondark.png" media="(prefers-color-scheme: dark)"><img src="/static/img/logo-onlight.png" alt="Think Health" class="loginlogo" width="136" height="40"></picture>
+<h1>AED Central</h1><p class="sub">Log in to monitor your AED cabinets.</p>
+<form id="f" class="form"><div class="field"><label for="e">E-mail</label><input id="e" type="email" autocomplete="username" required></div>
+<div class="field"><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required></div>
+<div class="msg err" id="m" role="alert" hidden></div>
+<button class="primary block" type="submit">Log in</button></form></div></main>
 <script src="/static/common.js"></script><script src="/static/login.js"></script></body></html>

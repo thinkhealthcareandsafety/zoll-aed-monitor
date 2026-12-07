@@ -106,7 +106,8 @@ def device_response(db, cab, config_version_seen, now):
     if config_version_seen != cab["config_version"]:
         resp["config"] = cfg
     resp["next_report_seconds"] = cfg["report_minutes"] * 60
-    resp["live"] = live.lease_info(db, cab["id"], now)          # tells the Pi to push sensor snapshots while someone watches
+    resp["live"] = live.lease_info(db, cab["id"], now)
+    resp["camera"] = live.camera_info_for_device(db, cab["id"], now)          # tells the Pi to push sensor snapshots while someone watches
     resp["poll_seconds"] = cfg["live_poll_seconds"]
     return resp
 

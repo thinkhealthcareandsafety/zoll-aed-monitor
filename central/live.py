@@ -220,6 +220,53 @@ def spark(db, cabinet_id, metric, now):
     return [[round(r["ts"] - now, 1), r["v"]] for r in rows][-120:]
 
 
+CAMERA_SECONDS = 30          # a camera view runs this long after its first picture, then stops by itself
+CAMERA_CONNECT = 90          # how long we wait for the cabinet to send its first picture
+CAMERA_INTERVAL = 2          # seconds between pictures while a camera view runs
+
+
+def camera_start(db, org_id, cabinet_id, user_id, now):
+    """Start (or restart) this user's camera view on one cabinet. Any view the user had on another cabinet ends,
+    so one user never runs two feeds at once."""
+    db.run("INSERT INTO camera_sessions(user_id,org_id,cabinet_id,requested_at,started_at,until) VALUES(?,?,?,?,NULL,?) "
+           "ON CONFLICT(user_id) DO UPDATE SET org_id=excluded.org_id, cabinet_id=excluded.cabinet_id, "
+           "requested_at=excluded.requested_at, started_at=NULL, until=excluded.until",
+           (user_id, org_id, cabinet_id, now, now + CAMERA_CONNECT))
+    request_lease(db, org_id, [cabinet_id], user_id, now)          # the Pi switches to its quick contact mode
+
+
+def camera_stop(db, user_id, cabinet_id, now):
+    db.run("UPDATE camera_sessions SET until=? WHERE user_id=? AND cabinet_id=? AND until>?", (now, user_id, cabinet_id, now))
+
+
+def camera_picture_arrived(db, cabinet_id, now):
+    """The first picture of a waiting session starts its 30 seconds."""
+    db.run("UPDATE camera_sessions SET started_at=?, until=? WHERE cabinet_id=? AND started_at IS NULL AND until>?",
+           (now, now + CAMERA_SECONDS, cabinet_id, now))
+
+
+def camera_active(db, cabinet_id, now):
+    r = db.one("SELECT MAX(until) u FROM camera_sessions WHERE cabinet_id=? AND until>?", (cabinet_id, now))
+    return bool(r and r["u"])
+
+
+def camera_info_for_device(db, cabinet_id, now):
+    return {"active": camera_active(db, cabinet_id, now), "interval": CAMERA_INTERVAL}
+
+
+def camera_state(db, user_id, cabinet_id, now):
+    """What the browser shows: off (no session), connecting, live (with seconds left) or ended."""
+    s = db.one("SELECT * FROM camera_sessions WHERE user_id=? AND cabinet_id=?", (user_id, cabinet_id))
+    if s is None:
+        return {"state": "off"}
+    if s["until"] <= now:
+        return {"state": "ended", "reason": "stopped" if s["started_at"] else "no_answer"}
+    if s["started_at"] is None:
+        return {"state": "connecting", "waited": round(now - s["requested_at"]), "timeout": CAMERA_CONNECT}
+    return {"state": "live", "seconds_left": max(0, round(s["until"] - now)), "duration": CAMERA_SECONDS,
+            "requested_at": s["requested_at"]}
+
+
 PICTURE_MAX = 400_000
 PICTURE_STALE = 30
 
