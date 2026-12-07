@@ -175,3 +175,7 @@ Tables: companies, sites, devices (id, key hash, version, profile), heartbeats (
 5. Do customers log in to see their own cabinets (and see photos)?
 6. How many cabinets in the first year, and in which countries?
 7. UI reference: the owner will send a reference for the look of the new interface. The current edge dashboard (`ui/`, an "operations console") can be used as a starting point.
+
+
+## Build status (4.11.0)
+Built: fleet dashboard, site pages with contacts, photo, floor plan and snapshot gallery, snapshots uploaded to the platform (section 6 "Snapshots"), live sensor feed, maintenance log (basic), false-alarm flag, readings CSV, platform health. Owner decision A stays: 30-minute report plus urgent push (not a 5-minute heartbeat); a 60-second idle poll was added only so the live view can start. Clips are off by default to respect "snapshots only, no video leaves the box". Everything else in this file is still planned; see `roadmap.md`.

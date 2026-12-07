@@ -4,7 +4,7 @@ import json
 import re
 import time
 
-from . import alerts, devconfig, status as st
+from . import alerts, devconfig, live, status as st
 from .db import jloads, org_settings
 
 MAX_REPORTS_PER_BATCH = 50
@@ -12,6 +12,7 @@ MAX_EVENTS_PER_REPORT = 200
 MAX_AGE_DAYS = 400
 FUTURE_TOLERANCE = 15 * 60
 ID_RE = re.compile(r"^[A-Za-z0-9._:-]{8,64}$")
+SNAP_RE = re.compile(r"^[A-Za-z0-9._-]{4,80}\.jpg$")
 
 
 class BadReport(ValueError):
@@ -72,7 +73,8 @@ def validate_report(r, now):
         out["events"].append({"id": int(_num(ev.get("id"), 0, 2 ** 62, "event id", False)),
                               "ts": _num(ev.get("ts"), 1e9, now + FUTURE_TOLERANCE, "event ts", False),
                               "level": ev.get("level") if ev.get("level") in ("info", "warning", "critical", "ok") else "info",
-                              "code": _str(ev.get("code"), 32), "message": _str(ev.get("message"), 300)})
+                              "code": _str(ev.get("code"), 32), "message": _str(ev.get("message"), 300),
+                              "snapshot": ev["snapshot"] if isinstance(ev.get("snapshot"), str) and SNAP_RE.match(ev["snapshot"]) else ""})
     cr = r.get("command_results") or []
     out["command_results"] = [{"id": int(c["id"]), "ok": bool(c.get("ok")), "result": _str(c.get("result"), 300)}
                               for c in cr if isinstance(c, dict) and isinstance(c.get("id"), int)][:50]
@@ -104,6 +106,8 @@ def device_response(db, cab, config_version_seen, now):
     if config_version_seen != cab["config_version"]:
         resp["config"] = cfg
     resp["next_report_seconds"] = cfg["report_minutes"] * 60
+    resp["live"] = live.lease_info(db, cab["id"], now)          # tells the Pi to push sensor snapshots while someone watches
+    resp["poll_seconds"] = cfg["live_poll_seconds"]
     return resp
 
 
@@ -136,9 +140,9 @@ def ingest_one(db, device, cab, rep, ip, now):
                    cl["t_min"], cl["t_max"], cl["h_avg"], cl["h_max"], sy["cpu_temp"], sy["cpu"], sy["mem"], sy["wifi"],
                    au["beeps"], rep["door"], au["rms"]))
         for ev in rep["events"]:
-            c.execute("INSERT OR IGNORE INTO events(org_id,cabinet_id,ts,level,code,message,device_event_id) "
-                      "VALUES(?,?,?,?,?,?,?)", (cab["org_id"], cab["id"], ev["ts"], ev["level"], ev["code"],
-                                                ev["message"], ev["id"]))
+            c.execute("INSERT OR IGNORE INTO events(org_id,cabinet_id,ts,level,code,message,device_event_id,snapshot) "
+                      "VALUES(?,?,?,?,?,?,?,?)", (cab["org_id"], cab["id"], ev["ts"], ev["level"], ev["code"],
+                                                  ev["message"], ev["id"], ev["snapshot"]))
         for r in rep["command_results"]:
             c.execute("UPDATE commands SET state=?, finished_at=?, result=? WHERE id=? AND cabinet_id=? "
                       "AND state IN('pending','delivered')",
@@ -163,6 +167,7 @@ def ingest_one(db, device, cab, rep, ip, now):
                       "humidity=?, ready_share=?, cpu_temp=?, wifi=?, pads_days=?, battery_days=? WHERE cabinet_id=?",
                       (rep["period_end"], rep["status"], st.level_of(rep["status"]), rep["detail"], rep["door"],
                        cl["t_avg"], cl["h_avg"], rep["ready_share"], sy["cpu_temp"], sy["wifi"], pads, batt, cab["id"]))
+            c.execute("UPDATE cabinet_state SET audio_listening=? WHERE cabinet_id=?", (int(au["listening"]), cab["id"]))
         c.execute("UPDATE devices SET fw_version=?, hw_info=CASE WHEN ?!='' THEN ? ELSE hw_info END WHERE id=?",
                   (rep["fw_version"], rep["hw_info"], rep["hw_info"], device["id"]))
     alerts.clear_alert(db, cab, "missed_report", now)       # it reported: no longer missing

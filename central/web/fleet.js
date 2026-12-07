@@ -3,7 +3,7 @@
 let DATA = null;
 const FILTER = { site: "", health: "", q: "" };
 
-const tile = (n, label) => h("div", { class: "card tile" }, h("div", { class: "n" }, n), h("div", { class: "l" }, label));
+
 
 function cabCard(c) {
   const rows = [["Last report", c.last_report_at ? ago(c.last_report_at, DATA.now) + " (" + fmtTime(c.last_report_at) + ")" : "never"]];
@@ -36,7 +36,7 @@ function renderList() {
 function render() {
   const c = DATA.counts, sites = [...new Map(DATA.cabinets.map((x) => [x.site_id, x.site])).entries()];
   const focus = document.activeElement && document.activeElement.id;
-  clear($("#main")).append(h("h1", {}, "Fleet overview"),
+  clear($("#main")).append(h("h1", {}, "Cabinets"),
     h("p", { class: "sub" }, DATA.cabinets.length + " cabinets · updated " + fmtTime(DATA.now)),
     h("div", { class: "grid tiles" }, tile(c.online, "Online"), tile(c.late + c.offline, "Late or offline"), tile(c.problem, "Need attention"), tile(c.pending, "Not yet reporting")),
     h("h2", {}, "Cabinets"),

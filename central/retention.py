@@ -35,6 +35,16 @@ def purge(db, now=None):
                     pass
                 db.run("DELETE FROM clips WHERE id=?", (r["id"],))
             counts["clips"] = len(old)
+        c = cut("snapshots")
+        if c:
+            old = db.q("SELECT id,path FROM snapshots WHERE org_id=? AND ts<?", (oid, c))
+            for r in old:
+                try:
+                    os.remove(r["path"])
+                except OSError:
+                    pass
+                db.run("DELETE FROM snapshots WHERE id=?", (r["id"],))
+            counts["snapshots"] = len(old)
         c = cut("resolved_alerts")
         if c:
             counts["alerts"] = db.run("DELETE FROM alerts WHERE org_id=? AND state='resolved' AND resolved_at<?",

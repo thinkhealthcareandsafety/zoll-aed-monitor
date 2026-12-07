@@ -7,11 +7,11 @@ import secrets
 import time
 import urllib.parse
 
-from . import alerts, devconfig, ingest, security
+from . import alerts, dashboard, devconfig, ingest, live, security
 from .db import audit, jloads, org_settings, DEFAULT_ORG_SETTINGS, _merge
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
-STATIC = {"/": "index.html", "/login": "login.html", "/cabinet": "cabinet.html", "/config": "config.html",
+STATIC = {"/": "index.html", "/fleet": "fleet.html", "/site": "site.html", "/live": "live.html", "/login": "login.html", "/cabinet": "cabinet.html", "/config": "config.html",
           "/alerts": "alerts.html", "/admin": "admin.html"}
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
         ".svg": "image/svg+xml", ".png": "image/png"}
@@ -19,6 +19,11 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' 
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 JSON_LIMIT = 1_000_000
 CLIP_LIMIT = 25_000_000
+SNAP_LIMIT = 2_000_000
+IMAGE_LIMIT = 5_000_000
+RAW_BODY = {"dev_clip", "dev_snapshot", "site_image_put"}      # handlers that take the raw request body
+SNAP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{4,80}\.jpg$")
+IMG_MIME = {b"\xff\xd8\xff": ("image/jpeg", ".jpg"), b"\x89PNG": ("image/png", ".png")}
 COMMANDS = {"sync_now": "operator", "take_snapshot": "operator", "record_clip": "operator",
             "send_test_alert": "operator", "restart_monitor": "admin"}
 COMMAND_TTL = 24 * 3600
@@ -42,6 +47,8 @@ class App:
         self.enroll_fail = {}          # ip -> [timestamps]
         self.routes = []
         self._routes()
+        from . import extras
+        extras.register(self)
 
     # ------------------------------------------------------------ plumbing
     def route(self, method, pattern, fn, role="viewer", auth="user"):
@@ -89,7 +96,7 @@ class App:
                     ctx["device"] = dev
                     ctx["cab"] = self.db.one("SELECT * FROM cabinets WHERE id=?", (dev["cabinet_id"],))
                 data = None
-                if method in ("POST", "PUT") and fn.__name__ != "dev_clip":
+                if method in ("POST", "PUT") and fn.__name__ not in RAW_BODY:
                     need(len(body) <= JSON_LIMIT, "Request too large.", 413)
                     try:
                         data = json.loads(body.decode() or "{}")
@@ -156,6 +163,17 @@ class App:
         r("GET", "/api/me", self.me)
         r("POST", "/api/password", self.change_password)
         r("GET", "/api/fleet", self.fleet)
+        r("GET", "/api/dashboard", self.dashboard)
+        r("GET", r"/api/sites/(\d+)", self.site_detail)
+        r("GET", r"/api/sites/(\d+)/snapshots", self.site_snapshots)
+        r("GET", r"/api/sites/(\d+)/image/(photo|floorplan)", self.site_image_get)
+        r("PUT", r"/api/sites/(\d+)/image/(photo|floorplan)", self.site_image_put, "admin")
+        r("DELETE", r"/api/sites/(\d+)/image/(photo|floorplan)", self.site_image_delete, "admin")
+        r("GET", r"/api/cabinets/(\d+)/snapshots", self.cab_snapshots)
+        r("GET", r"/api/snapshots/(\d+)/image", self.snapshot_image)
+        r("DELETE", r"/api/snapshots/(\d+)", self.snapshot_delete, "admin")
+        r("POST", "/api/live/lease", self.live_lease)
+        r("GET", "/api/live", self.live_feed)
         r("GET", r"/api/cabinets/(\d+)", self.cabinet_detail)
         r("GET", r"/api/cabinets/(\d+)/readings", self.readings)
         r("GET", r"/api/cabinets/(\d+)/events", self.cab_events)
@@ -192,6 +210,9 @@ class App:
         r("POST", "/api/v1/device/reports", self.dev_reports, auth="device")
         r("POST", "/api/v1/device/poll", self.dev_poll, auth="device")
         r("POST", "/api/v1/device/clips", self.dev_clip, auth="device")
+        r("POST", "/api/v1/device/snapshots", self.dev_snapshot, auth="device")
+        r("PUT", "/api/v1/device/snapshots", self.dev_snapshot, auth="device")
+        r("POST", "/api/v1/device/live", self.dev_live, auth="device")
 
     # ---- session ----
     def login(self, ctx, d):
@@ -318,7 +339,7 @@ class App:
         rows = self.db.q("SELECT s.*, (SELECT COUNT(*) FROM cabinets c WHERE c.site_id=s.id) AS cabinets FROM sites s "
                          "WHERE org_id=? ORDER BY name", (ctx["user"]["org_id"],))
         return {"sites": [{**{k: r[k] for k in ("id", "name", "address", "timezone", "notes", "cabinets")},
-                           "config": jloads(r["config_json"])} for r in rows]}
+                           "config": jloads(r["config_json"]), "contacts": jloads(r["contacts_json"], [])} for r in rows]}
 
     @staticmethod
     def _site_fields(d):
@@ -329,6 +350,17 @@ class App:
                 out[k] = d[k].strip()[:n]
         if "name" in out:
             need(out["name"], "A site needs a name.")
+        if "contacts" in d:
+            cs = d["contacts"]
+            need(isinstance(cs, list) and len(cs) <= 20, "contacts must be a list of at most 20.")
+            clean = []
+            for c in cs:
+                need(isinstance(c, dict), "Each contact must be an object.")
+                row = {k: str(c.get(k, "")).strip()[:n] for k, n in (("name", 80), ("role", 80), ("phone", 40), ("email", 120))}
+                need(row["name"], "Each contact needs a name.")
+                need(not row["email"] or re.match(r"^[^@\s]+@[^@\s]+$", row["email"]), "Bad contact e-mail.")
+                clean.append(row)
+            out["contacts_json"] = json.dumps(clean)
         if "config" in d:
             p = devconfig.validate(d["config"])
             need(not p, "; ".join(p))
@@ -368,7 +400,10 @@ class App:
         s = self.db.one("SELECT * FROM sites WHERE id=? AND org_id=?", (sid, ctx["user"]["org_id"]))
         need(s, "Site not found.", 404)
         need(not self.db.one("SELECT 1 FROM cabinets WHERE site_id=?", (sid,)), "Remove or move its cabinets first.", 409)
+        imgs = self.db.q("SELECT path FROM site_images WHERE site_id=?", (sid,))
         self.db.run("DELETE FROM sites WHERE id=?", (sid,))
+        for i in imgs:
+            self._rm(i["path"])
         self.log(ctx, "site.delete", "site", sid, before={"name": s["name"]})
         return {"ok": True}
 
@@ -422,7 +457,8 @@ class App:
 
     def cabinet_delete(self, ctx, d):
         c = self.cab(ctx, ctx["args"][0])
-        clips = self.db.q("SELECT path FROM clips WHERE cabinet_id=?", (c["id"],))
+        clips = self.db.q("SELECT path FROM clips WHERE cabinet_id=? UNION SELECT path FROM snapshots WHERE cabinet_id=?",
+                          (c["id"], c["id"]))
         self.db.run("DELETE FROM cabinets WHERE id=?", (c["id"],))
         for r in clips:
             try:
@@ -616,6 +652,8 @@ class App:
             s = _merge(json.loads(json.dumps(DEFAULT_ORG_SETTINGS)), d["settings"])
             for k, v in s["retention_days"].items():
                 need(isinstance(v, int) and 0 <= v <= 3650, "Retention for %s must be 0 to 3650 days." % k)
+            need(isinstance(s["max_snapshots_per_cabinet"], int) and 0 <= s["max_snapshots_per_cabinet"] <= 100000,
+                 "Pictures per cabinet must be 0 to 100000.")
             need(isinstance(s["offline_grace_minutes"], int) and 0 <= s["offline_grace_minutes"] <= 120,
                  "Grace is 0 to 120 minutes.")
             n = s["notify"]
@@ -692,6 +730,171 @@ class App:
                              "before": jloads(r["before_json"], None), "after": jloads(r["after_json"], None)}
                             for r in rows]}
 
+    # ---- dashboard, site pages, snapshots, live feed ----
+    @staticmethod
+    def _rm(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    def _clamp_hours(self, ctx, default=48):
+        try:
+            return int(min(max(float(ctx["query"].get("hours", default)), 6), 24 * 90))
+        except ValueError:
+            raise HttpError(400, "hours must be a number.")
+
+    def dashboard(self, ctx, d):
+        org, now = ctx["user"]["org_id"], ctx["now"]
+        fl = self.fleet(ctx, d)
+        cabs = fl["cabinets"]
+        ids = [c["id"] for c in cabs]
+        counts = dict(fl["counts"])
+        counts["total"] = len(cabs)
+        counts["ready"] = sum(1 for c in cabs if c["status"] == "READY" and c["connection"] in ("online", "late"))
+        return {"now": now, "counts": counts, "alerts": dashboard.alert_counts(self.db, org, ids),
+                "trends": dashboard.trends(self.db, org, ids, now, self._clamp_hours(ctx)),
+                "sites": dashboard.site_rollup(self.db, org, cabs), "sensors": dashboard.sensor_health(self.db, org, cabs, now),
+                "expiry": dashboard.expiry_due(cabs), "events": dashboard.recent_events(self.db, org, ids),
+                "snapshots": dashboard.snapshot_count(self.db, org)}
+
+    def _site(self, ctx, sid):
+        s = self.db.one("SELECT * FROM sites WHERE id=? AND org_id=?", (int(sid), ctx["user"]["org_id"]))
+        need(s is not None, "Site not found.", 404)
+        return s
+
+    def site_detail(self, ctx, d):
+        s = self._site(ctx, ctx["args"][0])
+        org, now = ctx["user"]["org_id"], ctx["now"]
+        cabs = dashboard._rows(self, ctx, s["id"])
+        ids = [c["id"] for c in cabs]
+        al = []
+        if ids:
+            al = self.db.q("SELECT a.*, c.name AS cabinet FROM alerts a JOIN cabinets c ON c.id=a.cabinet_id "
+                           "WHERE a.org_id=? AND a.state!='resolved' AND a.cabinet_id IN (%s) ORDER BY a.opened_at DESC LIMIT 50"
+                           % ",".join("?" * len(ids)), [org] + ids)
+        imgs = {r["kind"]: r["updated_at"] for r in self.db.q("SELECT kind,updated_at FROM site_images WHERE site_id=?", (s["id"],))}
+        return {"now": now, "site": {k: s[k] for k in ("id", "name", "address", "timezone", "notes")},
+                "contacts": jloads(s["contacts_json"], []), "images": imgs, "cabinets": cabs,
+                "alerts": [dict(a) for a in al], "events": dashboard.recent_events(self.db, org, ids, 20),
+                "trends": dashboard.trends(self.db, org, ids, now, self._clamp_hours(ctx)),
+                "sensors": dashboard.sensor_health(self.db, org, cabs, now),
+                "counts": {"cabinets": len(cabs), "snapshots": self.db.one(
+                    "SELECT COUNT(*) n FROM snapshots WHERE org_id=? AND cabinet_id IN (SELECT id FROM cabinets WHERE site_id=?)",
+                    (org, s["id"]))["n"]}}
+
+    def _snap_list(self, ctx, where, args):
+        try:
+            lim = min(max(int(ctx["query"].get("limit", 48)), 1), 200)
+            before = float(ctx["query"]["before"]) if ctx["query"].get("before") else None
+        except ValueError:
+            raise HttpError(400, "Bad limit or before.")
+        q = ("SELECT n.id,n.cabinet_id,c.name AS cabinet,n.name,n.ts,n.tag,n.size,e.message,e.level FROM snapshots n "
+             "JOIN cabinets c ON c.id=n.cabinet_id LEFT JOIN events e ON e.cabinet_id=n.cabinet_id AND e.device_event_id=n.device_event_id "
+             "WHERE n.org_id=? AND " + where)
+        a = [ctx["user"]["org_id"]] + list(args)
+        if ctx["query"].get("cabinet_id"):
+            q += " AND n.cabinet_id=?"
+            a.append(int(ctx["query"]["cabinet_id"]))
+        if before is not None:
+            q += " AND n.ts<?"
+            a.append(before)
+        rows = self.db.q(q + " ORDER BY n.ts DESC LIMIT ?", a + [lim])
+        return {"snapshots": [dict(r) for r in rows]}
+
+    def site_snapshots(self, ctx, d):
+        s = self._site(ctx, ctx["args"][0])
+        return self._snap_list(ctx, "c.site_id=?", (s["id"],))
+
+    def cab_snapshots(self, ctx, d):
+        c = self.cab(ctx, ctx["args"][0])
+        return self._snap_list(ctx, "n.cabinet_id=?", (c["id"],))
+
+    def snapshot_image(self, ctx, d):
+        r = self.db.one("SELECT path FROM snapshots WHERE id=? AND org_id=?", (int(ctx["args"][0]), ctx["user"]["org_id"]))
+        need(r is not None and os.path.isfile(r["path"]), "Picture not found.", 404)
+        with open(r["path"], "rb") as f:
+            data = f.read()
+        return 200, {"Content-Type": "image/jpeg", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600",
+                     "Content-Security-Policy": "default-src 'none'"}, data
+
+    def snapshot_delete(self, ctx, d):
+        r = self.db.one("SELECT * FROM snapshots WHERE id=? AND org_id=?", (int(ctx["args"][0]), ctx["user"]["org_id"]))
+        need(r is not None, "Picture not found.", 404)
+        self.db.run("DELETE FROM snapshots WHERE id=?", (r["id"],))
+        self._rm(r["path"])
+        self.log(ctx, "snapshot.delete", "snapshot", r["id"], before={"name": r["name"], "cabinet_id": r["cabinet_id"]})
+        return {"ok": True}
+
+    def site_image_get(self, ctx, d):
+        s = self._site(ctx, ctx["args"][0])
+        r = self.db.one("SELECT * FROM site_images WHERE site_id=? AND kind=?", (s["id"], ctx["args"][1]))
+        need(r is not None and os.path.isfile(r["path"]), "No picture stored.", 404)
+        with open(r["path"], "rb") as f:
+            data = f.read()
+        return 200, {"Content-Type": r["mime"], "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache",
+                     "Content-Security-Policy": "default-src 'none'"}, data
+
+    def site_image_put(self, ctx, d):
+        s, kind, raw = self._site(ctx, ctx["args"][0]), ctx["args"][1], ctx["raw"]
+        need(0 < len(raw) <= IMAGE_LIMIT, "The picture must be a JPEG or PNG of at most 5 MB.", 413)
+        found = [v for k, v in IMG_MIME.items() if raw.startswith(k)]
+        need(found, "Only JPEG and PNG pictures are accepted.")
+        mime, ext = found[0]
+        folder = os.path.join(self.data_dir, "site_images", str(s["org_id"]))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "%d_%s%s" % (s["id"], kind, ext))
+        old = self.db.one("SELECT path FROM site_images WHERE site_id=? AND kind=?", (s["id"], kind))
+        with open(path, "wb") as f:
+            f.write(raw)
+        if old and old["path"] != path:
+            self._rm(old["path"])
+        self.db.run("INSERT INTO site_images(site_id,kind,org_id,mime,size,path,updated_at) VALUES(?,?,?,?,?,?,?) "
+                    "ON CONFLICT(site_id,kind) DO UPDATE SET mime=excluded.mime,size=excluded.size,path=excluded.path,"
+                    "updated_at=excluded.updated_at", (s["id"], kind, s["org_id"], mime, len(raw), path, ctx["now"]))
+        self.log(ctx, "site.image", "site", s["id"], after={"kind": kind, "size": len(raw)})
+        return {"ok": True}
+
+    def site_image_delete(self, ctx, d):
+        s = self._site(ctx, ctx["args"][0])
+        r = self.db.one("SELECT path FROM site_images WHERE site_id=? AND kind=?", (s["id"], ctx["args"][1]))
+        need(r is not None, "No picture stored.", 404)
+        self.db.run("DELETE FROM site_images WHERE site_id=? AND kind=?", (s["id"], ctx["args"][1]))
+        self._rm(r["path"])
+        self.log(ctx, "site.image_delete", "site", s["id"], after={"kind": ctx["args"][1]})
+        return {"ok": True}
+
+    # live feed
+    def _live_rows(self, ctx):
+        q = ("SELECT c.*, cs.last_report_at, cs.last_contact, cs.status, cs.detail, cs.door, cs.temp, cs.humidity, cs.cpu_temp, "
+             "cs.wifi, cs.pads_days, cs.battery_days, cs.audio_listening FROM cabinets c "
+             "LEFT JOIN cabinet_state cs ON cs.cabinet_id=c.id WHERE c.org_id=?")
+        a = [ctx["user"]["org_id"]]
+        if ctx["query"].get("site_id"):
+            q += " AND c.site_id=?"
+            a.append(int(ctx["query"]["site_id"]))
+        return self.db.q(q + " ORDER BY c.site_id, c.name LIMIT 500", a)
+
+    def live_lease(self, ctx, d):
+        rows = self._live_rows({**ctx, "query": {"site_id": d["site_id"]} if d.get("site_id") else {}})
+        ids = [r["id"] for r in rows]
+        if isinstance(d.get("cabinets"), list):
+            want = {int(i) for i in d["cabinets"]}
+            ids = [i for i in ids if i in want]
+        until = live.request_lease(self.db, ctx["user"]["org_id"], ids, ctx["user"]["id"], ctx["now"])
+        return {"until": until, "seconds": live.LEASE_SECONDS, "cabinets": ids}
+
+    def live_feed(self, ctx, d):
+        now = ctx["now"]
+        out = []
+        for c in self._live_rows(ctx):
+            site = self.db.one("SELECT name FROM sites WHERE id=?", (c["site_id"],))
+            blk = live.feed(self.db, c, self.conn_state(c, now), c, now)
+            blk["site"] = site["name"] if site else ""
+            blk["location"] = c["location"]
+            out.append(blk)
+        return {"now": now, "lease_seconds": live.LEASE_SECONDS, "push_interval": live.PUSH_INTERVAL, "cabinets": out}
+
     # ------------------------------------------------------------ device endpoints
     def dev_enroll(self, ctx, d):
         ip, now = ctx["ip"], ctx["now"]
@@ -748,4 +951,43 @@ class App:
         self.db.run("INSERT INTO clips(org_id,cabinet_id,clip_id,reason,started_at,duration,frames,size,path,created_at) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?)", (cab["org_id"], cab["id"], q["clip_id"], q.get("reason", "")[:32],
                                                     started, dur, frames, len(ctx["raw"]), path, ctx["now"]))
+        return {"ok": True}
+
+    def dev_live(self, ctx, d):
+        """The Pi's pushed sensor snapshot. Stored only while someone holds a lease on this cabinet."""
+        cab = ctx["cab"]
+        data = live.validate(d)
+        need(data is not None, "A sensor snapshot is required.")
+        ingest.touch_contact(self.db, ctx["device"], cab, None, ctx["ip"], None, ctx["now"])
+        info = live.lease_info(self.db, cab["id"], ctx["now"])
+        if info["active"]:
+            live.store(self.db, cab, data, ctx["now"])
+        return {"ok": True, "stored": info["active"], "live": info, "server_time": ctx["now"]}
+
+    def dev_snapshot(self, ctx, d):
+        q, cab, raw = ctx["query"], ctx["cab"], ctx["raw"]
+        need(0 < len(raw) <= SNAP_LIMIT, "Picture too large.", 413)
+        need(SNAP_NAME_RE.match(q.get("name", "")), "name missing or malformed.")
+        need(raw[:3] == b"\xff\xd8\xff", "A JPEG picture is required.")
+        if self.db.one("SELECT 1 FROM snapshots WHERE cabinet_id=? AND name=?", (cab["id"], q["name"])):
+            return {"ok": True, "duplicate": True}
+        try:
+            ts = float(q.get("ts", ctx["now"]))
+            eid = int(q["event_id"]) if q.get("event_id") else None
+        except ValueError:
+            raise HttpError(400, "Bad ts or event_id.")
+        need(1e9 <= ts <= ctx["now"] + 900, "ts is out of range.")
+        folder = os.path.join(self.data_dir, "snapshots", str(cab["org_id"]), str(cab["id"]))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, q["name"])
+        with open(path, "wb") as f:
+            f.write(raw)
+        self.db.run("INSERT INTO snapshots(org_id,cabinet_id,name,ts,tag,device_event_id,size,path,created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)", (cab["org_id"], cab["id"], q["name"], ts, q.get("tag", "")[:32], eid,
+                                                 len(raw), path, ctx["now"]))
+        cap = org_settings(self.db, cab["org_id"]).get("max_snapshots_per_cabinet") or 0
+        if cap:
+            for r in self.db.q("SELECT id,path FROM snapshots WHERE cabinet_id=? ORDER BY ts DESC LIMIT -1 OFFSET ?", (cab["id"], cap)):
+                self.db.run("DELETE FROM snapshots WHERE id=?", (r["id"],))
+                self._rm(r["path"])
         return {"ok": True}

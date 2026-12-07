@@ -13,8 +13,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import VERSION, alerts, notify, retention, security
-from .api import App, CLIP_LIMIT, JSON_LIMIT
+from . import VERSION, alerts, live, notify, retention, security
+from .api import App, CLIP_LIMIT, IMAGE_LIMIT, JSON_LIMIT, SNAP_LIMIT
 from .db import Database
 
 log = logging.getLogger("central")
@@ -56,6 +56,8 @@ class Scheduler(threading.Thread):
         alerts.evaluate_schedule(self.db, now)
         notify.deliver_pending(self.db, self.smtp, now, **self.senders)
         security.purge_sessions(self.db, now)
+        live.purge_expired(self.db, now)
+        self.db.run("INSERT INTO meta(key,value) VALUES('last_tick',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(now),))
         if now - self.last_purge > 86400:
             self.last_purge = now
             log.info("retention: %s", retention.purge(self.db, now))
@@ -76,7 +78,9 @@ def make_handler(app):
 
         def _go(self):
             n = int(self.headers.get("Content-Length") or 0)
-            limit = CLIP_LIMIT if self.path.startswith("/api/v1/device/clips") else JSON_LIMIT
+            limit = (CLIP_LIMIT if self.path.startswith("/api/v1/device/clips") else
+                     SNAP_LIMIT if self.path.startswith("/api/v1/device/snapshots") else
+                     IMAGE_LIMIT if "/image/" in self.path else JSON_LIMIT)
             if n > limit:
                 self.send_error(413)
                 return

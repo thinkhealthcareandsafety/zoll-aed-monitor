@@ -21,7 +21,19 @@ Status key: **Working** = tested on the real Raspberry Pi. **Built** = written a
 | Telegram, WhatsApp, email, webhook, dead-man's-switch ping | Working |
 | Rules: minimum level, reminder every N hours, "back to ready" message, daily "still running" message, flood protection, retries | Working |
 | Notices for problems that are not the AED status (door left open, sensor fault, no picture, power problem) | Working |
-| Escalation chain, acknowledge, snooze, false-alarm flag | Planned (central platform) |
+| Acknowledge, resolve, false-alarm flag (central platform) | Working (4.10.0, 4.11.0) |
+| Escalation chain, snooze, quiet hours | Planned (central platform) |
+
+## 2a. Central platform (4.11.0)
+| Feature | Status |
+|---|---|
+| Fleet dashboard, sensor health, trends across sites | Working (tested with simulated cabinets, not in a real browser) |
+| Site page with contacts, photo, floor plan, picture gallery | Working (same limits) |
+| Pictures uploaded at each status change | Working in tests; not yet tried on a real Pi |
+| Live sensor cards (on demand) | Working in tests and with the simulator; not yet tried on a real Pi |
+| Maintenance log, false-alarm flag, readings CSV, platform health | Working (small) |
+| Central call list (emergency numbers refused) | Stored only; not sent to the boxes yet |
+| Escalation, quiet hours, PDF reports, staged updates, 2FA, ZOLL profile | Not built |
 
 ## 3. The local dashboard (on each box, over Tailscale HTTPS)
 - **Pages:** Overview, Cabinets, Trends, System, Events, Snapshots, Calls, Settings. Dark and light, works on a phone, accessible (WCAG 2.1 AA checked with axe).

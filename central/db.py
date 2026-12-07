@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -111,10 +111,47 @@ CREATE INDEX IF NOT EXISTS audit_org_ts ON audit_log(org_id, ts);
 
 DEFAULT_ORG_SETTINGS = {
     "retention_days": {"readings": 365, "events": 180, "clips": 30, "resolved_alerts": 365,
-                       "audit": 0, "commands": 90},          # 0 = keep forever
+                       "audit": 0, "commands": 90, "snapshots": 90},
+    "max_snapshots_per_cabinet": 500,          # 0 = keep forever
     "offline_grace_minutes": 5,
     "notify": {"webhook_url": "", "emails": [], "send_recovery": True, "repeat_hours": 4, "min_severity": "warning"},
 }
+
+
+# Additive migrations (version 2): new tables and columns only, nothing existing is changed.
+SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS snapshots(          -- status-change pictures uploaded by the Pi
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, cabinet_id INTEGER NOT NULL REFERENCES cabinets(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, ts REAL NOT NULL, tag TEXT NOT NULL DEFAULT '', device_event_id INTEGER,
+    size INTEGER NOT NULL, path TEXT NOT NULL, created_at REAL NOT NULL, UNIQUE(cabinet_id, name));
+CREATE INDEX IF NOT EXISTS snapshots_cab_ts ON snapshots(cabinet_id, ts);
+CREATE TABLE IF NOT EXISTS site_images(        -- optional site photo and floor plan (admin upload)
+    site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN('photo','floorplan')),
+    org_id INTEGER NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, path TEXT NOT NULL, updated_at REAL NOT NULL,
+    PRIMARY KEY(site_id, kind));
+CREATE TABLE IF NOT EXISTS live_leases(        -- a user is watching this cabinet: the Pi should push sensor data
+    cabinet_id INTEGER PRIMARY KEY REFERENCES cabinets(id) ON DELETE CASCADE, org_id INTEGER NOT NULL,
+    until REAL NOT NULL, requested_by INTEGER);
+CREATE TABLE IF NOT EXISTS live_state(         -- the latest pushed sensor snapshot
+    cabinet_id INTEGER PRIMARY KEY REFERENCES cabinets(id) ON DELETE CASCADE, org_id INTEGER NOT NULL,
+    ts REAL NOT NULL, data_json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS live_samples(       -- short history for sparklines (about 15 minutes)
+    id INTEGER PRIMARY KEY, cabinet_id INTEGER NOT NULL REFERENCES cabinets(id) ON DELETE CASCADE, ts REAL NOT NULL,
+    t REAL, h REAL, rms REAL, cpu_temp REAL, cpu REAL, mem REAL, wifi REAL, beeps INTEGER);
+CREATE INDEX IF NOT EXISTS live_samples_cab ON live_samples(cabinet_id, ts);
+CREATE TABLE IF NOT EXISTS maintenance_log(    -- visits, tasks and notes (Phase 2a)
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, cabinet_id INTEGER NOT NULL REFERENCES cabinets(id) ON DELETE CASCADE,
+    ts REAL NOT NULL, kind TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', due_date TEXT NOT NULL DEFAULT '',
+    done INTEGER NOT NULL DEFAULT 0, user_id INTEGER);
+CREATE INDEX IF NOT EXISTS maint_cab ON maintenance_log(cabinet_id, ts);
+CREATE TABLE IF NOT EXISTS call_contacts(      -- central call list (Phase 2d); emergency numbers are refused on save
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, site_id INTEGER REFERENCES sites(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, target TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0);
+"""
+V2_COLUMNS = [("sites", "contacts_json", "TEXT NOT NULL DEFAULT '[]'"),
+              ("events", "snapshot", "TEXT NOT NULL DEFAULT ''"),
+              ("cabinet_state", "audio_listening", "INTEGER"),
+              ("alerts", "false_alarm", "INTEGER NOT NULL DEFAULT 0")]
 
 
 class Database:
@@ -127,6 +164,11 @@ class Database:
             os.makedirs(os.path.dirname(path), exist_ok=True)
         c = self.conn
         c.executescript(SCHEMA)
+        c.executescript(SCHEMA_V2)
+        for table, col, decl in V2_COLUMNS:
+            if col not in [r["name"] for r in c.execute("PRAGMA table_info(%s)" % table)]:
+                c.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+        c.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(SCHEMA_VERSION),))
         c.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version',?)", (str(SCHEMA_VERSION),))
         c.commit()
 

@@ -84,7 +84,7 @@ class LoopTransport:
     def __init__(self, case, key):
         self.case, self.key, self.down, self.lose_reply, self.calls = case, key, False, False, []
 
-    def post(self, path, obj=None, raw=None):
+    def post(self, path, obj=None, raw=None, **kw):
         if self.down:
             raise centralagent.TransportError("no route")
         code, out = self.case.device_post(self.key, path, obj, now=self.case.t, raw=raw)

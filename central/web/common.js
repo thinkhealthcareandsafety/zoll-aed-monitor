@@ -11,7 +11,7 @@ function h(tag, attrs, ...kids) {
     else if (k === "text") e.textContent = v;
     else e.setAttribute(k, v === true ? "" : v);
   }
-  for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
   return e;
 }
 const $ = (s, r) => (r || document).querySelector(s);
@@ -72,7 +72,7 @@ async function boot(page, needRole) {
   S.me = me; S.csrf = me.csrf;
   const rank = { viewer: 1, operator: 2, admin: 3 };
   if (needRole && rank[me.role] < rank[needRole]) { location.href = "/"; throw new Error("role"); }
-  const links = [["/", "Fleet", "fleet"], ["/alerts", "Alerts", "alerts"], ["/config", "Configuration", "config"]];
+  const links = [["/", "Dashboard", "dashboard"], ["/fleet", "Cabinets", "fleet"], ["/live", "Live sensors", "live"], ["/alerts", "Alerts", "alerts"], ["/config", "Configuration", "config"]];
   if (me.role === "admin") links.push(["/admin", "Administration", "admin"]);
   const nav = h("nav", { "aria-label": "Main" }, links.map(([href, label, key]) =>
     h("a", { href, "aria-current": key === page ? "page" : false }, label, key === "alerts" && me.open_alerts ? h("span", { class: "count", "aria-label": me.open_alerts + " open" }, me.open_alerts) : null)));
@@ -96,6 +96,7 @@ function lineChart(rows, o) {
   if (o.min != null) lo = Math.min(lo, o.min); if (o.max != null) hi = Math.max(hi, o.max);
   if (hi - lo < 1) { hi += 0.5; lo -= 0.5; }
   const X = (t) => L + ((t - x0) / (x1 - x0)) * (W - L - R), Y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const Ynz = (v, fb) => Y(v == null ? fb : v);
   const svg = el("svg", { viewBox: "0 0 " + W + " " + H, class: "chart", role: "img", "aria-label": o.title + ", " + pts.length + " points" });
   for (let i = 0; i <= 3; i++) {
     const v = lo + ((hi - lo) * i) / 3, y = Y(v);
@@ -131,4 +132,38 @@ function lineChart(rows, o) {
   svg.addEventListener("pointerleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
   box.append(svg, tip);
   return box;
+}
+
+// ---- small helpers shared by the dashboard, site and live pages ----
+function tile(n, label, level) {
+  return h("div", { class: "card tile" + (level ? " t-" + level : "") }, h("div", { class: "n" }, n), h("div", { class: "l" }, label));
+}
+function secAgo(s) {
+  if (s == null) return "never";
+  if (s < 5) return "just now";
+  if (s < 90) return Math.round(s) + " s ago";
+  if (s < 5400) return Math.round(s / 60) + " min ago";
+  return Math.round(s / 3600) + " h ago";
+}
+// one measure per chart (small multiples); rows: [{ts, v, lo?, hi?}]
+function trendCard(title, rows, o) {
+  return h("div", { class: "card" }, h("h3", {}, title), lineChart(rows, Object.assign({ title, key: "v" }, o)));
+}
+function periodTabs(list, current, onpick) {
+  return h("div", { class: "tabs", role: "group", "aria-label": "Period" }, list.map(([hr, t]) =>
+    h("button", { "aria-pressed": String(hr === current), onclick: () => onpick(hr) }, t)));
+}
+// tiny line chart for the live cards; points: [[seconds before now, value], ...]
+function sparkline(points, level) {
+  const NS = "http://www.w3.org/2000/svg", W = 120, H = 28;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H); svg.setAttribute("class", "spark s-" + level); svg.setAttribute("aria-hidden", "true");
+  if (!points || points.length < 2) return svg;
+  const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs, x0 + 1); let lo = Math.min(...ys), hi = Math.max(...ys);
+  if (hi - lo < 0.5) { hi += 0.25; lo -= 0.25; }
+  const pl = document.createElementNS(NS, "polyline");
+  pl.setAttribute("points", points.map((p) => (2 + ((p[0] - x0) / (x1 - x0)) * (W - 4)).toFixed(1) + "," + (2 + (1 - (p[1] - lo) / (hi - lo)) * (H - 4)).toFixed(1)).join(" "));
+  svg.append(pl);
+  return svg;
 }

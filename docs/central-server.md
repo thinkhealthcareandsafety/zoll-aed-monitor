@@ -1,6 +1,6 @@
 # AED Central: the fleet platform
 
-Built in version 4.10.0 (server `central/`, started with `aedcentral.py`; Pi side `centralagent.py` and `capture_policy.py`).
+Built in version 4.10.0, extended in 4.11.0 (dashboard, site pages with pictures, live sensors) (server `central/`, started with `aedcentral.py`; Pi side `centralagent.py` and `capture_policy.py`).
 It follows `central-system.md`. Decisions taken while building it are at the end of this page.
 
 ## What it is
@@ -11,7 +11,7 @@ It follows `central-system.md`. Decisions taken while building it are at the end
 | Pi agent | `centralagent.py` | Runs inside `aedmon.py` when `central.enabled` is on. Nothing changes for the detector, the microphone or the local dashboard. |
 | Capture rules | `capture_policy.py` | Pure functions: when to record evidence. |
 
-Pages: **Fleet** (every cabinet: online, last report, health), **Cabinet** (history charts and table, events, clips, device, actions), **Configuration** (sites, cabinets, device settings, groups, commands to one or many devices, enrolment codes), **Alerts** (active, history, acknowledge, resolve), **Administration** (users and roles, alert thresholds, notifications, retention, audit log).
+Pages: **Dashboard** (all sites and sensors at a glance), **Cabinets** (every cabinet: online, last report, health), **Site** (details, contacts, photo, floor plan, picture gallery), **Live sensors** (a card per sensor per cabinet), **Cabinet** (history charts and table, events, clips, device, actions), **Configuration** (sites, cabinets, device settings, groups, commands to one or many devices, enrolment codes), **Alerts** (active, history, acknowledge, resolve), **Administration** (users and roles, alert thresholds, notifications, retention, audit log).
 
 ## How a cabinet reports
 
@@ -23,7 +23,7 @@ Pages: **Fleet** (every cabinet: online, last report, health), **Cabinet** (hist
 ## Camera and microphone
 
 * The **microphone listener and the status-light detector are not changed**: they run all the time, as before.
-* The platform adds **evidence clips**: a zip of JPEG frames from the live camera picture (no ffmpeg needed). They are recorded
+* The platform has **evidence clips** (code kept, **off by default since 4.11.0** because the owner requirement says no video leaves the box; turn on `capture.schedule.enabled` per site or cabinet only with the owner's approval): a zip of JPEG frames from the live camera picture (no ffmpeg needed). They are recorded
   * every `interval_minutes` for `duration_seconds` (default **every 30 minutes for 2 minutes**, 1 frame per second), and
   * on a **trigger**: beeps (default 1 beep within 120 s), loud noise (off by default, RMS threshold), door opened, AED status becoming a problem. A cooldown (300 s) and a daily cap (120) protect the disk and the uplink.
   A trigger that fires while a clip is running only extends it. Clips wait in the buffer like reports and are uploaded after them.
@@ -71,6 +71,20 @@ The server refuses logins and device calls that did not arrive over HTTPS (`X-Fo
 
 The one-time-code fields `central.url` and `central.enrollment_token` in the first-boot kit (`provision/`) are still not used by `aed-firstboot.sh`; enrolment is the manual command above for now.
 
+## Dashboard, site pages, pictures and live sensors (4.11.0)
+
+* **Dashboard** `GET /api/dashboard?hours=`: counts, alerts by severity, hourly fleet trends, site roll-up, sensor health, expiry list, events. Sensor health counts, per kind, cabinets that are ok / warning / critical / unknown; offline or never-reported cabinets are unknown. The call button is only known while a cabinet is pushing live data.
+* **Site** `GET /api/sites/<id>`, `/snapshots`, `/image/photo|floorplan` (PUT and DELETE are admin only). Contacts are edited with `PUT /api/sites/<id> {"contacts": [...]}`.
+* **Pictures:** the Pi sends one JPEG per status-change event (name from `events.snapshot`). The server checks the name, the JPEG signature and a 2 MB cap, ignores repeats, links the picture to its event by the Pi's event id (so the order of arrival does not matter), and serves it only to logged-in users of the same organisation with `Content-Security-Policy: default-src 'none'`. Retention: `retention_days.snapshots` (90) and `max_snapshots_per_cabinet` (500). The server does not make thumbnails (no image library); the browser scales the full picture (typically under 150 KB).
+* **Live sensors** (on demand, polling):
+  1. The Live page calls `POST /api/live/lease` every 30 s (all cabinets, or one site). A lease lasts 120 s.
+  2. Every answer to the Pi (report or poll) carries `live: {active, seconds, interval}` and `poll_seconds`. The Pi polls every `live_poll_seconds` (default 60, minimum 15) when idle, so it learns of a lease within about a minute.
+  3. While the lease is active the Pi posts a snapshot every 5 s to `/api/v1/device/live` (fields of its own `GET /api/state`, whitelisted and range-checked by the server). The server stores it only while a lease exists, plus about 15 minutes of numbers for sparklines.
+  4. The page polls `GET /api/live` every 3 s. Cards turn "unknown" (and say "Stale") when the push is older than 20 s or the cabinet is offline; the last values stay visible. Server-Sent Events were not used: the standard-library server answers a request at a time per thread, and polling is simpler and proxy-friendly.
+  The agent thread does the network work; the detector and the microphone are not touched, and a failing or slow platform only ends the push (6 s timeout).
+* **Phase 2 pieces that work:** maintenance log (`/api/cabinets/<id>/maintenance`, `/api/maintenance/open`), false-alarm flag and 7-day rate, central call list `/api/call-contacts` (validated with `callmgr.clean_list`: emergency and short numbers are refused on save), `GET /api/reports/readings.csv`, `GET /api/platform/health`.
+* **Scaffolding or not built:** see `roadmap.md` ("Status after 4.11.0"). The central call list is stored but not yet sent to the Pi; there is no UI page for it.
+
 ## Security
 
 * Users: scrypt password hashes, 12+ characters, lock for 5 minutes after 8 wrong passwords, HttpOnly SameSite=Strict session cookie (12 h), a CSRF header on every change, strict content security policy (no inline scripts).
@@ -95,6 +109,8 @@ Not tested here: a real Raspberry Pi with a camera, a real browser (the pages we
 * **Stack:** the repo has no web framework and no pip dependencies, so the server is standard library Python + SQLite (WAL) + plain JavaScript. SQLite is fine for hundreds of cabinets (about 48 rows a day each); moving to PostgreSQL would only touch `central/db.py` and the SQL in `central/`.
 * **Camera:** the detector must watch continuously to see the 5-second status flash, so "camera on a schedule and on triggers" is implemented as *evidence recording*, not as switching the detector off.
 * **Reporting:** the 30-minute report from the brief, plus urgent pushes, instead of the 30 to 60 second heartbeat in `central-system.md` (offline is detected after about 65 minutes, not 3).
+* **Idle poll (assumption):** the live view needs the Pi to ask the platform now and then. Default one tiny request a minute (`live_poll_seconds`); set 0 to switch off, then a live view starts only at the next 30-minute report. This does not count as a report, so "late" and "offline" are unchanged.
+* **Viewers may open the live page** (it only asks the cabinets to push for two minutes). Change the role of `POST /api/live/lease` in `central/api.py` to `operator` if that is too open.
 * **Organisations:** every table carries `org_id` and the code is organisation-scoped, but there is no screen to create a second organisation yet (`init_org()` in `central/app.py` does it).
 * **Resolving an alert by hand** closes it; if the cause is still there a new alert opens at the next check. Use *Acknowledge* to stop being nagged while it is being fixed.
 * **Late reports** (after an outage) are stored in the history and their events are kept, but only the newest report decides the current state and alerts, so a problem that began and ended during an outage appears in the history, not as an alert.

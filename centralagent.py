@@ -5,6 +5,9 @@ What it does, once enabled in aedmon_config.json ("central"):
   * the microphone listener and the status-light detector in aedmon.py are NOT touched: they run all the time
   * it records short evidence clips (JPEG frames in a zip) from the live camera picture: every 30 minutes for
     2 minutes, and on triggers (beeps, loud noise, door opened, AED status becoming a problem); see capture_policy.py
+  * the picture taken at each AED status change is uploaded too (single JPEGs; they show in the site gallery)
+  * while someone watches the live page the platform says so in its answers; the agent then pushes a small
+    sensor snapshot every few seconds (POST /api/v1/device/live) and stops again when the lease ends
   * urgent changes (status turns bad or recovers, door opens) are pushed at once, not at the next slot
   * everything goes through a disk buffer (data/central_outbox.db): offline Pis keep their reports and send them,
     oldest first, when the network is back; the server ignores duplicates, so retries are safe
@@ -31,15 +34,18 @@ log = logging.getLogger("aedmon.central")
 
 MIN_VALID_CLOCK = 1_700_000_000        # before NTP has set the clock the Pi may think it is 1970
 BATCH = 20
+LIVE_INTERVAL = 5                       # seconds between live pushes while someone watches
 URGENT_GAP = 120                        # seconds between urgent pushes
 MAX_OUTBOX_REPORTS = 3000               # about 60 days at 30 minutes; the oldest are dropped first
 MAX_OUTBOX_CLIP_BYTES = 150_000_000
+MAX_OUTBOX_SNAPS = 500                  # pictures waiting for the network (each is a reference to a file, not a copy)
+LIVE_TIMEOUT = 6                        # seconds: a live push never waits long
 SAFE_STATUS_OK = {"READY", "STARTING", "FINDING"}
 LEVEL_BAD = {"warning", "critical"}
 
 DEFAULT_REMOTE = {
-    "report_minutes": 30, "command_poll_seconds": 0,
-    "capture": {"schedule": {"enabled": True, "interval_minutes": 30, "duration_seconds": 120, "offset_minutes": 0, "fps": 1.0},
+    "report_minutes": 30, "command_poll_seconds": 0, "live_poll_seconds": 60,
+    "capture": {"schedule": {"enabled": False, "interval_minutes": 30, "duration_seconds": 120, "offset_minutes": 0, "fps": 1.0},
                 "triggers": {"beep": {"enabled": True, "min_beeps": 1, "window_seconds": 120, "clip_seconds": 30},
                              "loud_noise": {"enabled": False, "rms_threshold": 4000, "clip_seconds": 30},
                              "door_open": {"enabled": True, "clip_seconds": 30},
@@ -69,13 +75,13 @@ class Transport:
         if not self.url.startswith("https://") and host not in ("localhost", "127.0.0.1", "::1"):
             raise ValueError("central.url must start with https://")
 
-    def post(self, path, obj=None, raw=None):
+    def post(self, path, obj=None, raw=None, ctype="application/zip", timeout=None):
         data = raw if raw is not None else json.dumps(obj).encode()
         req = urllib.request.Request(self.url + path, data, {
-            "Content-Type": "application/zip" if raw is not None else "application/json",
+            "Content-Type": ctype if raw is not None else "application/json",
             "Authorization": "Bearer " + self.key, "User-Agent": "aedmon"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
                 return r.status, json.loads(r.read().decode() or "{}")
         except urllib.error.HTTPError as e:
             try:
@@ -97,6 +103,7 @@ class Outbox:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, report_id TEXT UNIQUE, period_end REAL, body TEXT);
             CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY, clip_id TEXT UNIQUE, path TEXT, size INTEGER, meta TEXT);
+            CREATE TABLE IF NOT EXISTS snaps(id INTEGER PRIMARY KEY, name TEXT UNIQUE, path TEXT, meta TEXT);
         """)
 
     def _q(self, sql, a=(), fetch=False):
@@ -121,6 +128,22 @@ class Outbox:
 
     def count_reports(self):
         return self._q("SELECT COUNT(*) FROM reports", fetch=True)[0][0]
+
+    def put_snap(self, name, path, meta):
+        self._q("INSERT OR IGNORE INTO snaps(name,path,meta) VALUES(?,?,?)", (name, path, json.dumps(meta)))
+        n = self._q("SELECT COUNT(*) FROM snaps", fetch=True)[0][0]
+        if n > MAX_OUTBOX_SNAPS:
+            self._q("DELETE FROM snaps WHERE id IN (SELECT id FROM snaps ORDER BY id LIMIT ?)", (n - MAX_OUTBOX_SNAPS,))
+
+    def next_snap(self):
+        r = self._q("SELECT name,path,meta FROM snaps ORDER BY id LIMIT 1", fetch=True)
+        return (r[0][0], r[0][1], json.loads(r[0][2])) if r else None
+
+    def drop_snap(self, name):
+        self._q("DELETE FROM snaps WHERE name=?", (name,))
+
+    def count_snaps(self):
+        return self._q("SELECT COUNT(*) FROM snaps", fetch=True)[0][0]
 
     def put_clip(self, clip_id, path, meta):
         self._q("INSERT OR IGNORE INTO clips(clip_id,path,size,meta) VALUES(?,?,?,?)",
@@ -184,6 +207,7 @@ class CentralAgent:
         self.rec_lock = threading.Lock()
         self.last_urgent, self.prev_status, self.prev_door, self.urgent_pending = -1e9, None, None, False
         self.last_poll = 0.0
+        self.live_until, self.last_live, self.idle_poll = 0.0, 0.0, None      # live lease (monotonic), last push, server-set idle poll
         self.jitter = int(uuid.uuid5(uuid.NAMESPACE_URL, c.get("apikey", "") or "x").int % 90)   # spreads the fleet
 
     # ---------------------------------------------------------------- time
@@ -220,7 +244,7 @@ class CentralAgent:
         sy = self._rows("SELECT MAX(temp),AVG(mon_cpu),AVG(mem),AVG(wifi) FROM sysmin WHERE ts>=? AND ts<?", (start, now))
         sy = sy[0] if sy else (None,) * 4
         beeps = self._rows("SELECT COUNT(*) FROM beeplog WHERE ts>=? AND ts<?", (start, now))[0][0]
-        evs = self._rows("SELECT id,ts,level,status,message FROM events WHERE id>? ORDER BY id LIMIT 200", (st["event_id"],))
+        evs = self._rows("SELECT id,ts,level,status,message,snapshot FROM events WHERE id>? ORDER BY id LIMIT 200", (st["event_id"],))
         site = m.cfg.get("site", {})
         door = (getattr(m, "door", {}) or {}).get("state")
         rnd = lambda v, n=1: None if v is None else round(v, n)
@@ -233,14 +257,73 @@ class CentralAgent:
             "system": {"cpu_temp": rnd(sy[0]), "cpu": rnd(sy[1]), "mem": rnd(sy[2]), "wifi": rnd(sy[3])},
             "audio": {"listening": bool(m.cfg.get("audio", {}).get("enabled")), "beeps": beeps, "rms": rnd(getattr(m, "audio_rms", None))},
             "expiry": {"pads": site.get("pads_expiry", ""), "battery": site.get("battery_expiry", "")},
-            "events": [{"id": e[0], "ts": e[1], "level": e[2], "code": (e[3] or "")[:32], "message": e[4] or ""} for e in evs],
+            "events": [{"id": e[0], "ts": e[1], "level": e[2], "code": (e[3] or "")[:32], "message": e[4] or "",
+                        "snapshot": os.path.basename(e[5]) if e[5] else ""} for e in evs],
             "command_results": self.results,
         }
         self.results = []                      # they travel inside this report (which is buffered on disk)
+        self.queue_snapshots(evs)
         if evs:
             st["event_id"] = evs[-1][0]
         st["cursor"] = now
         return rep
+
+    def queue_snapshots(self, evs):
+        """The picture of each status-change event is uploaded as a single JPEG (never video)."""
+        folder = getattr(self.mon, "snap_dir", None)
+        for e in evs:
+            name = os.path.basename(e[5]) if len(e) > 5 and e[5] else ""
+            path = os.path.join(folder, name) if folder and name else ""
+            if path and os.path.isfile(path):
+                self.outbox.put_snap(name, path, {"ts": e[1], "event_id": e[0], "tag": (e[3] or "")[:32]})
+
+    def build_live(self):
+        """A small snapshot of every sensor, in the field names of the Pi's own GET /api/state."""
+        m = self.mon
+        try:
+            s = m.state() if hasattr(m, "state") else None
+        except Exception:
+            log.exception("central live: state")
+            s = None
+        if not s:
+            door = (getattr(m, "door", {}) or {}).get("state")
+            return {"status": m.status, "detail": (m.detail or "")[:300], "audio": {"enabled": True, "rms": getattr(m, "audio_rms", None),
+                                                                                  "beeps": len(getattr(m, "beeps", []))},
+                    "door": {"enabled": True, "state": door}}
+        ex = s.get("expiry") or {}
+        return {"status": s.get("status"), "detail": s.get("detail"), "since": s.get("since"), "period": s.get("period"),
+                "last_flash": s.get("last_flash"), "camera": {"fps": s.get("fps"), "frame_age": s.get("frame_age")},
+                "audio": {k: (s.get("audio") or {}).get(k) for k in ("enabled", "rms", "beeps")},
+                "door": {k: (s.get("door") or {}).get(k) for k in ("enabled", "state", "open_for")},
+                "climate": {k: (s.get("climate") or {}).get(k) for k in ("enabled", "t", "h", "dew", "error")},
+                "call": {k: (s.get("call") or {}).get(k) for k in ("enabled", "state", "contacts")},
+                "expiry": {"pads_days": (ex.get("pads") or {}).get("days"), "battery_days": (ex.get("battery") or {}).get("days")},
+                "sys": {k: (s.get("sys") or {}).get(k) for k in ("cpu", "temp", "mem", "wifi_dbm")}}
+
+    def live_active(self):
+        return self.mono() < self.live_until
+
+    def live_step(self):
+        """While a lease is active push a sensor snapshot every few seconds. Short timeout; errors only end the push."""
+        if not self.live_active() or self.mono() - self.last_live < LIVE_INTERVAL:
+            return
+        self.last_live = self.mono()
+        try:
+            code, resp = self.transport.post("/api/v1/device/live", self.build_live(), timeout=LIVE_TIMEOUT)
+        except TransportError:
+            return
+        except TypeError:                                  # a transport without the timeout argument (tests)
+            code, resp = self.transport.post("/api/v1/device/live", self.build_live())
+        if code == 200:
+            self._lease(resp.get("live"))
+        elif code in (401, 403):
+            self.live_until = 0.0
+
+    def _lease(self, info):
+        if isinstance(info, dict) and info.get("active"):
+            self.live_until = self.mono() + min(int(info.get("seconds", 0)), 300)
+        else:
+            self.live_until = 0.0
 
     def enqueue_report(self, now, urgent=False):
         rep = self.build_report(now, urgent)
@@ -280,6 +363,23 @@ class CentralAgent:
                 if not done:
                     return self._backoff()
             while True:
+                snap = self.outbox.next_snap()
+                if not snap:
+                    break
+                name, path, meta = snap
+                try:
+                    with open(path, "rb") as f:
+                        data = f.read()
+                except OSError:
+                    self.outbox.drop_snap(name)
+                    continue
+                q = urllib.parse.urlencode({"name": name, "ts": meta["ts"], "event_id": meta["event_id"], "tag": meta["tag"]})
+                code, resp = self.transport.post("/api/v1/device/snapshots?" + q, raw=data, ctype="image/jpeg")
+                if code == 200 or code in (400, 413):
+                    self.outbox.drop_snap(name)
+                else:
+                    return self._backoff()
+            while True:
                 clip = self.outbox.next_clip()
                 if not clip:
                     break
@@ -314,6 +414,9 @@ class CentralAgent:
         self.fail, self.retry_at, self.last_ok = 0, 0.0, self.mono()
         if "server_time" in resp:
             self.offset = resp["server_time"] - self.clock() if abs(resp["server_time"] - self.clock()) > 120 else 0.0
+        self._lease(resp.get("live"))
+        if isinstance(resp.get("poll_seconds"), int):
+            self.idle_poll = resp["poll_seconds"]
         if "config" in resp:
             self.apply_config(resp["config"], resp.get("config_version", 0))
         for cmd in resp.get("commands", []):
@@ -458,10 +561,16 @@ class CentralAgent:
             self.sync_requested = False
             self.enqueue_report(now, urgent=True)
             send = True
-        if send or self.outbox.count_reports() or self.outbox.count_clips():
+        if send or self.outbox.count_reports() or self.outbox.count_clips() or self.outbox.count_snaps():
             self.flush(now)
-        poll = self.cfg["command_poll_seconds"]
-        if poll and self.mono() - self.last_poll >= poll and not send:
+        try:
+            self.live_step()
+        except Exception:
+            log.exception("central live")
+        idle = self.idle_poll if self.idle_poll is not None else self.cfg["live_poll_seconds"]
+        polls = [p for p in (self.cfg["command_poll_seconds"], max(15, idle) if idle else 0) if p]
+        poll = min(polls) if polls else 0
+        if poll and self.mono() - self.last_poll >= poll and not send and not self.live_active() and self.mono() >= self.retry_at:
             self.last_poll = self.mono()
             self.poll()
 
@@ -472,7 +581,7 @@ class CentralAgent:
                     self.tick()
                 except Exception:
                     log.exception("central agent")
-                time.sleep(5)
+                time.sleep(1 if self.live_active() else 5)
         threading.Thread(target=loop, name="central", daemon=True).start()
 
 

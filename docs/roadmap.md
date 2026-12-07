@@ -23,3 +23,8 @@
 12. Installation guide, service manual, privacy note, legal review (India, Malaysia)
 13. Support tools: remote logs, runbook, monitoring of the central system
 14. Test and finish the automatic new-Pi kit (`provision/`), then a ready-made image built by GitHub Actions and one-time enrollment instead of shared keys
+
+
+## Status after 4.11.0 (central platform)
+Built and tested with simulated cabinets: dashboard, site pages with pictures, live sensor cards, maintenance log (kind list, tasks, due list), false-alarm flag and rate, readings CSV, platform health, central call list (validation only).
+Not built: alert escalation chain, on-call schedule, quiet hours and snooze; incident record; spare stock and the Defibtech checklist; PDF reports and scheduled e-mail; sending the call list to the Pi and a central call log / test call; settings versioning and "replace a box"; camera duty-cycle display ("verified X ago", "camera window missed"); staged signed updates and the Updates page (no remote code update must be enabled without signing); two-factor login, OIDC, read API and webhooks, languages; power-cut and tamper alerts, health score, AED self-test log; ZOLL profile (`aedprofile.py`); fan control, speaker, front light, weight sensor; `--set-password`, encrypted secrets, splitting `aedmon.py`, 100-cabinet simulator and soak test.

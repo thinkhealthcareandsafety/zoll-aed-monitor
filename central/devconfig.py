@@ -5,8 +5,9 @@ import copy
 DEFAULTS = {
     "report_minutes": 30,                 # the scheduled report
     "command_poll_seconds": 0,            # 0 = commands arrive with the next report; e.g. 60 = quick polling
+    "live_poll_seconds": 60,              # idle poll so the live view can start within about a minute (0 = off, then 30 min)
     "capture": {
-        "schedule": {"enabled": True, "interval_minutes": 30, "duration_seconds": 120, "offset_minutes": 0,
+        "schedule": {"enabled": False, "interval_minutes": 30, "duration_seconds": 120, "offset_minutes": 0,
                      "fps": 1.0},
         "triggers": {
             "beep": {"enabled": True, "min_beeps": 1, "window_seconds": 120, "clip_seconds": 30},
@@ -23,7 +24,7 @@ DEFAULTS = {
 
 # path -> (min, max) for numbers; bool for flags
 LIMITS = {
-    "report_minutes": (5, 240), "command_poll_seconds": (0, 3600),
+    "report_minutes": (5, 240), "command_poll_seconds": (0, 3600), "live_poll_seconds": (0, 3600),
     "capture.schedule.interval_minutes": (5, 240), "capture.schedule.duration_seconds": (10, 600),
     "capture.schedule.offset_minutes": (0, 239), "capture.schedule.fps": (0.2, 5),
     "capture.triggers.beep.min_beeps": (1, 20), "capture.triggers.beep.window_seconds": (10, 900),

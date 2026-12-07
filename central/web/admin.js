@@ -46,18 +46,27 @@ async function settingsPanel() {
   return h("div", { class: "card" }, h("h3", {}, "Notifications"),
     h("div", { class: "form" }, f("w_url", "Webhook (https://…, receives JSON for each alert)", n.webhook_url, "url"), f("w_mail", "E-mail recipients (comma separated)", n.emails.join(", "), "text"),
       h("div", {}, h("label", { for: "w_sev" }, "Notify from level"), h("select", { id: "w_sev" }, ["info", "warning", "critical"].map((v) => h("option", { value: v, selected: v === n.min_severity }, v)))),
-      f("w_rep", "Repeat unacknowledged critical alerts every (hours, 0 = never)", n.repeat_hours), f("w_grace", "Report grace time before “late” (minutes)", s.offline_grace_minutes)),
+      f("w_rep", "Repeat unacknowledged critical alerts every (hours, 0 = never)", n.repeat_hours), f("w_grace", "Report grace time before “late” (minutes)", s.offline_grace_minutes), f("w_maxsnap", "Most pictures kept per cabinet (0 = no limit)", s.max_snapshots_per_cabinet)),
     h("label", {}, h("input", { type: "checkbox", id: "w_rec", checked: n.send_recovery }), " Also notify when an alert clears"),
     o.smtp_configured ? null : h("p", { class: "small mut" }, "E-mail needs the SMTP section in the server's central_config.json (see docs/central-server.md)."),
     h("h3", {}, "Data retention (days, 0 = keep forever)"),
-    h("div", { class: "form" }, [["readings", "Readings (30-minute history)"], ["events", "Events"], ["clips", "Evidence clips"], ["resolved_alerts", "Resolved alerts"], ["commands", "Command history"], ["audit", "Audit log"]].map(([k, t]) => f("r_" + k, t, R[k]))),
+    h("div", { class: "form" }, [["readings", "Readings (30-minute history)"], ["events", "Events"], ["clips", "Evidence clips"], ["snapshots", "Status pictures"], ["resolved_alerts", "Resolved alerts"], ["commands", "Command history"], ["audit", "Audit log"]].map(([k, t]) => f("r_" + k, t, R[k]))),
     h("p", {}, h("button", { class: "primary", onclick: guard(msg, async () => {
       const ret = {}; Object.keys(R).forEach((k) => (ret[k] = Number($("#r_" + k).value)));
-      await api("PUT", "/api/org/settings", { settings: { retention_days: ret, offline_grace_minutes: Number($("#w_grace").value),
+      await api("PUT", "/api/org/settings", { settings: { retention_days: ret, max_snapshots_per_cabinet: Number($("#w_maxsnap").value), offline_grace_minutes: Number($("#w_grace").value),
         notify: { webhook_url: $("#w_url").value.trim(), emails: $("#w_mail").value.split(",").map((x) => x.trim()).filter(Boolean), min_severity: $("#w_sev").value,
           repeat_hours: Number($("#w_rep").value), send_recovery: $("#w_rec").checked } } });
       flash($("#msg"), "Saved.");
     }) }, "Save settings")));
+}
+
+async function healthPanel() {
+  const p = await api("GET", "/api/platform/health"), mb = (b) => (b / 1e6).toFixed(1) + " MB";
+  return h("div", { class: "card" }, h("dl", { class: "kv" }, [
+    ["Scheduler", p.scheduler_ok ? badge("ok", "Running") : badge("critical", "Not ticking (" + ago(p.scheduler_last_tick) + ")")],
+    ["Database version", p.schema_version], ["Cabinets / devices", p.cabinets + " / " + p.devices],
+    ["Disk free", mb(p.disk.free) + " of " + mb(p.disk.total)], ["Pictures / clips stored", mb(p.storage.snapshots) + " / " + mb(p.storage.clips)],
+    ["Notifications waiting / failed", p.notifications.pending + " / " + p.notifications.failed], ["Commands waiting", p.pending_commands]].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
 }
 
 async function auditPanel() {
@@ -83,6 +92,6 @@ function passwordPanel() {
 async function show() {
   const main = clear($("#main"));
   main.append(h("h1", {}, "Administration"), msg, h("h2", {}, "Users"), await usersPanel(), h("h2", {}, "Alert thresholds"), await rulesPanel(),
-    h("h2", {}, "Notifications and data retention"), await settingsPanel(), h("h2", {}, "Audit log"), await auditPanel(), h("h2", {}, "My password"), passwordPanel());
+    h("h2", {}, "Notifications and data retention"), await settingsPanel(), h("h2", {}, "Platform health"), await healthPanel(), h("h2", {}, "Audit log"), await auditPanel(), h("h2", {}, "My password"), passwordPanel());
 }
 (async () => { await boot("admin", "admin"); await show(); })();
