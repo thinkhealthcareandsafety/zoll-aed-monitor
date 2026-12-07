@@ -7,6 +7,7 @@
 #   3. downloads the AED Monitor program from GitHub (with the read-only deploy key from this folder)
 #   4. writes the site settings and runs install-pi.sh (packages, service, watchdogs, backup timer, I2S microphone)
 #   5. joins Tailscale with the auth key (optional)
+#   5b. registers with AED Central with the enrolment code (optional), so the cabinet appears on the dashboard
 #   6. removes the secrets from this folder, writes STATUS.txt next to it, and reboots
 #
 #   aed-firstboot.sh --dry-run     only show what it would do (changes nothing)
@@ -181,11 +182,26 @@ s_tailscale() {
   fi
 }
 
-s_register() {   # the central system does not exist yet: this only records the intention (see docs/HANDOVER.md, task 8)
-  local url
+s_register() {   # link this Pi to AED Central with the one-time enrolment code (Configuration > cabinet > Create enrolment code)
+  local url tok app n
   url="$(cfg central.url)"
+  tok="$(cfg central.enrollment_token)"
   [ -n "$url" ] || { log "   no central system configured: skipped"; return 0; }
-  log "   central registration is not built yet (central.url is set to $url): skipped"
+  case "$tok" in ""|"(used and removed)")
+    log "   no enrolment code: skipped (link later on the Pi: python3 aedmon.py --enroll $url --token CODE)"; return 0 ;;
+  esac
+  app="$UHOME/aed-monitor"
+  if [ "$DRY" = 1 ]; then log "[dry-run] in $app run: python3 aedmon.py --enroll $url --token (hidden)"; return 0; fi
+  [ -f "$app/aedmon.py" ] || { log "   the program is not installed: cannot register"; return 1; }
+  for n in 1 2 3 4 5; do              # the network or Tailscale may need a moment after joining
+    if runuser -u "$USER_NAME" -- env AED_TOKEN="$tok" AED_URL="$url" bash -c 'cd "$0" && python3 aedmon.py --enroll "$AED_URL" --token "$AED_TOKEN"' "$app" >>"$LOG" 2>&1; then
+      log "   registered with $url"
+      return 0
+    fi
+    log "   registration try $n failed; waiting 20 s"
+    sleep 20
+  done
+  return 1
 }
 
 main() {

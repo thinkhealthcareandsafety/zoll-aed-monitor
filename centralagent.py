@@ -204,7 +204,7 @@ class CentralAgent:
         self.offset = 0.0                       # server time minus our clock, learnt from answers
         self.fail, self.retry_at, self.last_ok = 0, 0.0, 0.0
         self.sync_requested = False
-        self.results = []                       # command results waiting to go back
+        self.results = list(self.state.pop("pending_results", []))   # command results waiting to go back (kept over a restart)
         self.rec = None                         # (thread, until, reason)
         self.rec_lock = threading.Lock()
         self.last_urgent, self.prev_status, self.prev_door, self.urgent_pending = -1e9, None, None, False
@@ -478,8 +478,31 @@ class CentralAgent:
             self.mon.update_config(want)
         log.info("central: configuration version %s applied", version)
 
+    restart_delay = 3
+    restart_timer = None
+
+    def _restart_after(self):
+        """Keep the results on disk, then restart: they are sent at the first contact after the restart."""
+        def go():
+            self.state["pending_results"] = list(self.results)
+            self.save_state()
+            self.mon.restart()
+        self.restart_timer = threading.Timer(self.restart_delay, go)
+        self.restart_timer.daemon = True
+        self.restart_timer.start()
+
     def run_command(self, cmd):
         t, ok, msg = cmd.get("type"), True, "ok"
+        cid = cmd.get("id")
+        done = self.state.setdefault("done_commands", [])
+        if cid is not None and cid in done:          # already carried out (for example before a restart): only answer again
+            self.results.append({"id": cid, "ok": True, "result": "already done"})
+            return
+        if cid is not None:                           # remember first, so a restart can never repeat it
+            done.append(cid)
+            del done[:-100]
+            self.save_state()
+        restart = False
         try:
             if t == "sync_now":
                 self.sync_requested = True
@@ -493,14 +516,28 @@ class CentralAgent:
             elif t == "send_test_alert":
                 self.mon.alerter.notice("central-test", "info", "Test alert", "Sent from the central platform.", cooldown=0)
             elif t == "restart_monitor":
-                threading.Timer(3, self.mon.restart).start()
+                restart = True
                 msg = "restarting in 3 s"
+            elif t == "update_software":
+                up = self.mon.updater
+                done_to = up.apply()
+                if done_to is None:
+                    msg = "already the newest version (%s)" % self.version
+                else:
+                    msg = "updated to %s; restarting (goes back by itself if it does not start)" % done_to
+                    restart = True
+            elif t == "rollback_software":
+                msg = "back to %s; restarting" % self.mon.updater.undo()
+                restart = True
             else:
                 ok, msg = False, "unknown command"
         except Exception as e:
             log.exception("central command %s", t)
             ok, msg = False, str(e)[:200]
+            restart = False
         self.results.append({"id": cmd.get("id"), "ok": ok, "result": msg})
+        if restart:                                   # only after the result is recorded, so it survives the restart
+            self._restart_after()
 
     # ---------------------------------------------------------------- evidence clips
     def start_recording(self, reason, seconds, fps):

@@ -19,3 +19,4 @@ CREDENTIALS*
 # Central server: database, clips and your settings never go into GitHub
 central_data/
 central_config.json
+deploy/windows/python-path.txt

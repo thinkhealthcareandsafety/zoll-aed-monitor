@@ -67,6 +67,17 @@ hasnt "dry run: key never printed"  "$OUT" "tskey-abc"
 [ -f "$T/kit/deploy_key" ] && ok "dry run kept the deploy key" || bad "dry run removed the deploy key"
 [ ! -f "$AED_DONE" ] && ok "dry run did not mark as provisioned" || bad "dry run marked as provisioned"
 
+# ---- central registration (enrolment code)
+cat > "$T/kit/aed-provision.json" <<'JSON'
+{"user": "root", "central": {"url": "https://central.example", "enrollment_token": "aede_secretcode"}}
+JSON
+OUT="$(bash "$SCRIPT" --dry-run 2>&1)"
+has "dry run: registers with central" "$OUT" "aedmon.py --enroll https://central.example --token (hidden)"
+hasnt "dry run: code never printed"  "$OUT" "aede_secretcode"
+echo '{"user": "root", "central": {"url": "https://central.example", "enrollment_token": "(used and removed)"}}' > "$T/kit/aed-provision.json"
+OUT="$(bash "$SCRIPT" --dry-run 2>&1)"
+has "used code: registration skipped" "$OUT" "no enrolment code: skipped"
+
 # ---- guard against running twice
 touch "$AED_DONE"
 OUT="$(bash "$SCRIPT" --dry-run 2>&1)"

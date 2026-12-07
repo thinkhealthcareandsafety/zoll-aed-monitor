@@ -23,6 +23,11 @@ function header() {
     { label: "Send a test alert", icon: "bell", onClick: guard(null, () => runCmd("send_test_alert", {}, "Test alert")) });
   items.push({ label: "Download readings (CSV, 30 days)", icon: "download", onClick: () => { location.href = "/api/reports/readings.csv?cabinet_id=" + c.id + "&hours=720"; } });
   if (can("admin")) items.push({ label: "Edit settings", icon: "config", onClick: () => { location.href = "/config?cabinet=" + c.id; } },
+    { label: "Update software", icon: "download", onClick: guard(null, async () => {
+      if (await confirmDlg("Update the monitor software on " + c.name + " to the newest version? It restarts once (about a minute) and goes back by itself if the new version does not start.", { ok: "Update" }))
+        await runCmd("update_software", {}, "Update"); }) },
+    { label: "Go back to the previous software", icon: "x", onClick: guard(null, async () => {
+      if (await confirmDlg("Go back to the software version " + c.name + " had before its last update?", { ok: "Go back", danger: true })) await runCmd("rollback_software", {}, "Go back"); }) },
     { label: "Restart the monitor", icon: "stop", danger: true, onClick: guard(null, async () => {
       if (await confirmDlg("Restart the monitor program on " + c.name + "? It is back within about a minute.", { ok: "Restart", danger: true })) await runCmd("restart_monitor", {}, "Restart");
     }) });
@@ -153,14 +158,23 @@ async function viewMaintenance(p) {
 }
 
 // ---- device
-function viewDevice(p) {
+const CMD_WORD = { sync_now: "Report now", take_snapshot: "Take a picture", record_clip: "Record a clip", send_test_alert: "Test alert", restart_monitor: "Restart",
+  update_software: "Update software", rollback_software: "Go back to previous software" };
+const CMD_STATE = { pending: ["info", "Waiting"], delivered: ["info", "Sent to the cabinet"], done: ["ok", "Done"], failed: ["critical", "Failed"], expired: ["offline", "Expired"] };
+async function commandLog() {
+  const r = await api("GET", "/api/commands?cabinet_id=" + ID);
+  return block("Recent commands", r.commands.length ? table(["Sent", "Command", "State", "Answer from the cabinet"], r.commands.slice(0, 20).map((k) => [fmtTime(k.created_at), CMD_WORD[k.type] || k.type,
+    badge(CMD_STATE[k.state] ? CMD_STATE[k.state][0] : "unknown", CMD_STATE[k.state] ? CMD_STATE[k.state][1] : k.state), k.result || "–"]))
+    : h("div", { class: "card" }, h("div", { class: "empty" }, "No commands sent yet.")), { sub: "Commands wait up to 24 hours for a cabinet that is offline." });
+}
+async function viewDevice(p) {
   const c = D.cabinet, dev = D.device;
   p.append(h("div", { class: "grid two" },
     block("Monitor device", h("div", { class: "card" }, dev ? kv([["Key", dev.key_prefix + "…"], ["Enrolled", fmtTime(dev.enrolled_at)], ["Software", dev.fw_version], ["Last address", dev.last_ip],
       ["Clock offset", Math.round(dev.clock_skew || 0) + " s"], ["Settings", D.config_applied ? badge("ok", "Applied (version " + c.config_version + ")") : badge("warning", "Waiting for the cabinet (version " + c.config_version + ")")]])
       : h("div", { class: "empty" }, "No device enrolled yet. An administrator creates an enrolment code under Configuration."))),
     block("Effective settings", h("div", { class: "card" }, h("pre", { class: "mono" }, JSON.stringify(D.config_effective, null, 2))),
-      { side: can("admin") ? h("a", { href: "/config?cabinet=" + c.id }, "Edit →") : null })));
+      { side: can("admin") ? h("a", { href: "/config?cabinet=" + c.id }, "Edit →") : null })), await commandLog());
 }
 
 async function show() {
@@ -169,7 +183,7 @@ async function show() {
   try {
     if (k === "overview") viewOverview(p); else if (k === "live") viewLive(p); else if (k === "history") await viewHistory(p);
     else if (k === "events") p.append(eventsBrowser({ cabinetId: ID, since: 30 })); else if (k === "pictures") await viewPictures(p);
-    else if (k === "maintenance") await viewMaintenance(p); else viewDevice(p);
+    else if (k === "maintenance") await viewMaintenance(p); else await viewDevice(p);
   } catch (e) { if (e.message !== "login") p.append(h("div", { class: "msg err", role: "alert" }, e.message)); }
 }
 async function reload() {

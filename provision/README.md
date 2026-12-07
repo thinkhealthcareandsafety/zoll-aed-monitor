@@ -47,6 +47,7 @@ When the drive starts for the first time, the Pi's first-start system (cloud-ini
 4. Writes the **site name and place** and the microphone settings into `aedmon_config.json` (never overwrites other settings).
 5. Runs **`install-pi.sh`**: packages, the monitor service, the watchdogs, the daily backup, the I2S microphone (options in `aed-provision.json`).
 6. Joins **Tailscale** with the auth key (if you gave one).
+6b. **Links itself to AED Central** with the cabinet's enrolment code (if you gave one with `copy -Token`), so it appears on the dashboard without anyone typing on the Pi.
 7. **Removes the secrets** from the drive (the download key and the Tailscale key), writes `STATUS.txt`, and **reboots**.
 
 If a step fails, the others still run, and `STATUS.txt` says which one failed. If everything is fine, the Pi marks itself done and never runs this again.
@@ -65,7 +66,8 @@ If a step fails, the others still run, and `STATUS.txt` says which one failed. I
 | `options.power_guard` | refuse `poweroff` (for Pis nobody can reach) |
 | `options.secure_access` | after Tailscale, serve the dashboard only over Tailscale HTTPS |
 | `tailscale.authkey` | optional; make one in the Tailscale admin page ("reusable" is easiest) |
-| `central.url`, `central.enrollment_token` | for the future central system (not built; ignored for now) |
+| `central.url` | AED Central address (asked by `init`) |
+| `central.enrollment_token` | one cabinet's enrolment code; give it per drive: `.\aed-kit.ps1 copy -Token aede_... -Site "Lobby"` (never stored in `my-kit`, removed from the drive after use) |
 
 ## 5. Security notes
 
@@ -73,7 +75,7 @@ If a step fails, the others still run, and `STATUS.txt` says which one failed. I
 - The **Wi-Fi password stays** in `network-config` on the drive (the Pi needs it). Use a cable, or a separate Wi-Fi for provisioning, if the drives travel.
 - Login is by **SSH key only** (no password), and the user may use `sudo` without a password. That is normal for a key-only fleet user; keep the key in `my-kit-keys` safe.
 - The Tailscale auth key is removed from the drive after use. Prefer a key that expires.
-- Better in the long run: replace the shared download key and the Tailscale key with a **one-time enrollment code** from the central system (task 8 in `docs/HANDOVER.md`).
+- The enrolment code is one-use and valid 24 hours; the Pi exchanges it for its own key and the code is blanked on the drive.
 
 ## 6. What is tested, and what is not
 
@@ -89,7 +91,7 @@ If a step fails, the others still run, and `STATUS.txt` says which one failed. I
 ## 7. Making it even smarter (next steps)
 
 1. **A ready-made image (no copy step).** A GitHub Actions job builds a Pi image that already contains the system, the program and this first-start service, every time `main` changes. Then a new Pi is: write one image, power on. (Task for the software team; needs a Debian build machine, so it cannot be done from a PC alone.)
-2. **One-time enrollment instead of shared keys.** The Pi registers itself with the central system using a short-lived code and receives its own key.
+2. ~~One-time enrollment~~ done (4.13.0): `copy -Token`.
 3. **Network boot.** The Pi 3B+ can start from a server over the network (after a one-time setting), so there is no drive to write at all. Cleverest, but more to run.
 4. **Self-healing.** A box that fails its checks re-runs the provisioning, or asks the centre for its settings.
 

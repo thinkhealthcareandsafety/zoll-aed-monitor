@@ -2,8 +2,15 @@
 Description=AED Central (fleet server)
 After=network-online.target
 Wants=network-online.target
+# keep restarting, however often it fails
+StartLimitIntervalSec=0
 
 [Service]
+# the server tells systemd it started (READY) and feeds the watchdog every 15 s while the web server
+# answers and the scheduler ticks; if it hangs for 90 s, systemd restarts it (keep "self_watchdog": true in the config)
+Type=notify
+NotifyAccess=main
+WatchdogSec=90
 User=aedcentral
 Group=aedcentral
 WorkingDirectory=/opt/aed-central

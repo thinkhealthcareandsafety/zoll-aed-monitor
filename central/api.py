@@ -25,7 +25,7 @@ RAW_BODY = {"dev_clip", "dev_snapshot", "site_image_put", "dev_live_picture"}   
 SNAP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{4,80}\.jpg$")
 IMG_MIME = {b"\xff\xd8\xff": ("image/jpeg", ".jpg"), b"\x89PNG": ("image/png", ".png")}
 COMMANDS = {"sync_now": "operator", "take_snapshot": "operator", "record_clip": "operator",
-            "send_test_alert": "operator", "restart_monitor": "admin"}
+            "send_test_alert": "operator", "restart_monitor": "admin", "update_software": "admin", "rollback_software": "admin"}
 COMMAND_TTL = 24 * 3600
 DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})?$")
 

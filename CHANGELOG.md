@@ -2,6 +2,15 @@
 
 Newest first. Version numbers match `VERSION` in `aedmon.py` (shown at the bottom of the dashboard menu).
 
+## 4.13.0 (2026-12-07)
+- **Update the Pi software from the platform:** cabinet Actions > *Update software* and *Go back to the previous software* (administrators), also for many cabinets under Configuration > Commands. The Pi uses its own updater (compile check, automatic rollback if the new version does not start). Each Pi's answer is shown on the cabinet's Device tab (*Recent commands*).
+- **Fix:** a Pi could repeat *Restart monitor* after restarting (the result was lost in the restart, so the command was delivered again). The Pi now remembers the commands it has run and keeps unsent results on disk over a restart.
+- **New Pi links itself to the platform:** `.\aed-kit.ps1 copy -Token CODE -Site "Name"`; the first start runs the enrolment after Tailscale. The enrolment dialog shows the command.
+- **Server always on:** Windows auto-start (`deploy\windows\install-autostart.cmd`, task at PC start, restarts the server if it stops); Linux service is now `Type=notify` with `WatchdogSec=90`.
+- **Server self-watchdog:** checks its own web server and scheduler every 15 s and exits after about a minute of hanging so it is restarted.
+- **Database backups:** daily consistent copy (SQLite online backup, integrity-checked, 14 kept) in `<data_dir>/backups`; Administration > Platform shows them and has *Back up now*.
+- Tests: `tests/test_central_ops.py` (14) and 3 more in `tests/test_firstboot.sh`.
+
 ## 4.12.0 (2026-12-07)
 - **Central web app redesigned.** Same data model, routes and integrations; new presentation, navigation and interactions.
   - **Shell:** top header with the Think Health logo, product name and a user menu (change password, log out); a sidebar with the logo and the pages (Overview, Cabinets, Events, Alerts, Configuration, Administration for admins). The hamburger collapses the sidebar to an icon rail on desktop and remembers it (browser storage); under 1024 px it opens a drawer (Esc or a tap outside closes it).

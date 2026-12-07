@@ -4,5 +4,8 @@
   "data_dir": "/var/lib/aed-central",
   "trust_proxy": true,
   "allow_insecure": false,
+  "backup_hours": 24,
+  "backup_keep": 14,
+  "self_watchdog": true,
   "smtp": {"host": "", "port": 587, "starttls": true, "user": "", "password": "", "from": "aed-central@example.com"}
 }

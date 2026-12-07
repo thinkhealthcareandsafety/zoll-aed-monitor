@@ -71,7 +71,7 @@ const ACTION = { "login": "Signed in", "password.change": "Changed password", "a
   "site.image_delete": "Removed a site picture", "user.create": "Added a user", "user.update": "Changed a user", "alert_rules.update": "Changed alert rules",
   "org.settings": "Changed organisation settings", "device.enrollment_token": "Created an enrolment code", "device.revoke": "Revoked a device", "group.create": "Added a group",
   "group.update": "Changed a group", "group.delete": "Deleted a group", "maintenance.add": "Logged maintenance", "snapshot.delete": "Deleted a picture",
-  "call_contacts.update": "Changed call contacts" };
+  "call_contacts.update": "Changed call contacts", "platform.backup": "Made a database backup" };
 const actionText = (a) => ACTION[a] || (a.startsWith("command.") ? "Sent command: " + a.slice(8).replace(/_/g, " ") : a);
 async function viewActivity(p) {
   if (can("admin")) {

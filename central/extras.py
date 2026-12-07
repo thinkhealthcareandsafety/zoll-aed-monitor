@@ -7,6 +7,7 @@ import shutil
 
 import callmgr
 from .db import audit
+from . import backup
 from .api import HttpError, need
 
 KINDS = ("visit", "task", "note", "pads_replaced", "battery_replaced", "self_test")
@@ -24,6 +25,7 @@ def register(app):
     r("PUT", "/api/call-contacts", lambda ctx, d: contacts_put(app, ctx, d), "admin")
     r("GET", "/api/reports/readings.csv", lambda ctx, d: readings_csv(app, ctx))
     r("GET", "/api/platform/health", lambda ctx, d: platform_health(app, ctx), "admin")
+    r("POST", "/api/platform/backup", lambda ctx, d: backup_now(app, ctx), "admin")
 
 
 # ---- maintenance log ----
@@ -179,4 +181,15 @@ def platform_health(app, ctx):
             "devices": n("SELECT COUNT(*) n FROM devices WHERE org_id=? AND revoked_at IS NULL", org),
             "notifications": {"pending": n("SELECT COUNT(*) n FROM notifications WHERE org_id=? AND state='pending'", org),
                               "failed": n("SELECT COUNT(*) n FROM notifications WHERE org_id=? AND state='failed'", org)},
-            "pending_commands": n("SELECT COUNT(*) n FROM commands WHERE org_id=? AND state IN('pending','delivered')", org)}
+            "pending_commands": n("SELECT COUNT(*) n FROM commands WHERE org_id=? AND state IN('pending','delivered')", org),
+            "backups": {"last": backup.last(db), "every_hours": app.cfg.get("backup_hours", 24),
+                        "folder": backup.folder(app.data_dir), "files": backup.listing(app.data_dir)[:20]}}
+
+
+def backup_now(app, ctx):
+    t = backup.last(app.db)
+    if t and ctx["now"] - t < 300:
+        raise HttpError(429, "A backup was made less than 5 minutes ago.")
+    path = backup.make(app.db, app.data_dir, ctx["now"], app.cfg.get("backup_keep", backup.KEEP))
+    app.log(ctx, "platform.backup", "org", ctx["user"]["org_id"])
+    return {"ok": True, "name": os.path.basename(path)}

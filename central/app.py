@@ -13,7 +13,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import VERSION, alerts, live, notify, retention, security
+from . import VERSION, alerts, backup, live, notify, retention, security
 from .api import App, CLIP_LIMIT, IMAGE_LIMIT, JSON_LIMIT, SNAP_LIMIT
 from .db import Database
 
@@ -23,7 +23,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def load_config(path):
     cfg = {"host": "127.0.0.1", "port": 8090, "data_dir": os.path.join(HERE, "central_data"), "allow_insecure": False,
-           "trust_proxy": True, "smtp": {}}
+           "trust_proxy": True, "smtp": {}, "backup_hours": 24, "backup_keep": backup.KEEP, "self_watchdog": True}
     if path and os.path.exists(path):
         with open(path) as f:
             cfg.update(json.load(f))
@@ -47,9 +47,10 @@ def init_org(db, org_name, email, password=None, now=None):
 class Scheduler(threading.Thread):
     """Once a minute: missed-report and expiry checks, notification delivery. Daily: retention."""
 
-    def __init__(self, db, smtp, data_dir=".", **senders):
+    def __init__(self, db, smtp, data_dir=".", backup_hours=0, backup_keep=backup.KEEP, **senders):
         super().__init__(daemon=True, name="scheduler")
         self.db, self.smtp, self.last_purge, self.senders, self.data_dir = db, smtp, 0, senders, data_dir   # senders: webhook=, mail= (tests)
+        self.backup_hours, self.backup_keep = backup_hours, backup_keep
 
     def tick(self, now=None):
         now = now or time.time()
@@ -62,6 +63,11 @@ class Scheduler(threading.Thread):
         if now - self.last_purge > 86400:
             self.last_purge = now
             log.info("retention: %s", retention.purge(self.db, now))
+        if self.backup_hours and backup.due(self.db, now, self.backup_hours * 3600):
+            try:
+                backup.make(self.db, self.data_dir, now, self.backup_keep)
+            except Exception:
+                log.exception("database backup")
 
     def run(self):
         while True:
@@ -70,6 +76,71 @@ class Scheduler(threading.Thread):
             except Exception:
                 log.exception("scheduler")
             time.sleep(60)
+
+
+def sd_notify(msg):
+    """Tell systemd we are alive (Type=notify with WatchdogSec). Does nothing outside systemd."""
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    import socket
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        s.connect("\0" + addr[1:] if addr.startswith("@") else addr)
+        s.sendall(msg.encode())
+        s.close()
+    except OSError:
+        pass
+
+
+class Watchdog(threading.Thread):
+    """Checks every 15 s that the web server answers and the scheduler ticks. Healthy: feeds the systemd watchdog.
+    Unhealthy for about a minute: exits with code 70, so systemd, the Windows start script or any supervisor
+    starts a fresh copy. A crash already ends the process; this catches a hang."""
+    EXIT = 70
+
+    def __init__(self, db, port, host="127.0.0.1", fails_allowed=4, interval=15, probe=None, exit_fn=None):
+        super().__init__(daemon=True, name="watchdog")
+        self.db, self.port, self.fails_allowed, self.interval = db, port, fails_allowed, interval
+        self.host = "127.0.0.1" if host in ("", "0.0.0.0") else "::1" if host == "::" else host
+        self.fails, self.started = 0, time.time()
+        self.probe = probe or self._probe
+        self.exit_fn = exit_fn or (lambda: os._exit(self.EXIT))
+
+    def _probe(self):
+        import urllib.request
+        h = "[%s]" % self.host if ":" in self.host else self.host
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))     # never via a proxy
+        with opener.open("http://%s:%d/healthz" % (h, self.port), timeout=10) as r:
+            return r.status == 200
+
+    def healthy(self, now=None):
+        now = now or time.time()
+        try:
+            web = self.probe()
+        except Exception:
+            web = False
+        r = self.db.one("SELECT value FROM meta WHERE key='last_tick'")
+        sched = (r is not None and now - float(r["value"]) < 180) or now - self.started < 180
+        return web and sched
+
+    def check(self, now=None):
+        if self.healthy(now):
+            self.fails = 0
+            sd_notify("WATCHDOG=1")
+            return True
+        self.fails += 1
+        log.warning("watchdog: server not healthy (%d of %d)", self.fails, self.fails_allowed)
+        if self.fails >= self.fails_allowed:
+            log.error("watchdog: server stuck, exiting so it is restarted")
+            logging.shutdown()
+            self.exit_fn()
+        return False
+
+    def run(self):
+        while True:
+            time.sleep(self.interval)
+            self.check()
 
 
 def make_handler(app):
@@ -127,10 +198,13 @@ def main(argv=None):
     if not db.one("SELECT 1 FROM organisations"):
         sys.exit("No organisation yet. Run:  python3 aedcentral.py --init --org \"Name\" --admin you@example.com")
     app = App(db, cfg["data_dir"], cfg)
-    Scheduler(db, cfg["smtp"], cfg["data_dir"]).start()
+    Scheduler(db, cfg["smtp"], cfg["data_dir"], cfg["backup_hours"], cfg["backup_keep"]).start()
     srv = ThreadingHTTPServer((cfg["host"], cfg["port"]), make_handler(app))
     srv.daemon_threads = True
     log.info("AED Central %s on http://%s:%d (put HTTPS in front of it)", VERSION, cfg["host"], cfg["port"])
+    if cfg["self_watchdog"]:
+        Watchdog(db, cfg["port"], cfg["host"]).start()
+    sd_notify("READY=1")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

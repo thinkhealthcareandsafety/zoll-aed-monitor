@@ -332,3 +332,6 @@ input.narrow{width:110px}
 .namecell{min-width:150px}
 .rowact{flex-wrap:nowrap}
 .camframe{max-height:58vh}
+.msg.warn{background:var(--warn-bg);color:var(--warn);margin-top:var(--s3)}
+.code,pre.mono{white-space:pre-wrap;word-break:break-all;overflow-wrap:anywhere}
+.dlg-b pre.mono{background:var(--surface-2);padding:var(--s2) var(--s3);border-radius:var(--radius-sm);user-select:all}

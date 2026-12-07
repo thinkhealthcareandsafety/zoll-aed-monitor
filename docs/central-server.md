@@ -48,10 +48,10 @@ sudo cp /opt/aed-central/deploy/aed-central.service /etc/systemd/system/ && sudo
 sudo cp /opt/aed-central/deploy/Caddyfile.example /etc/caddy/Caddyfile && sudo systemctl reload caddy
 ```
 
-Open `https://central.example.com`, log in, **change the password** (Administration > My password), add users.
+Open `https://central.example.com`, log in, **change the password** (user menu > Change password), add users.
 The server refuses logins and device calls that did not arrive over HTTPS (`X-Forwarded-Proto: https` from the proxy), unless `allow_insecure` is set (`--insecure-dev`, local tests only). Keep port 8090 closed to the network.
 
-* **Backup:** copy `/var/lib/aed-central/central.db` (use `sqlite3 central.db ".backup out.db"` while running) and the `clips/` folder.
+* **Backup:** automatic, see "Running it unattended" below.
 * **E-mail alerts:** fill `smtp` in the config file and restart; add recipients and/or a webhook under Administration. Without either, alerts are still shown on the Alerts page.
 * **Update:** `cd /opt/aed-central && sudo git pull && sudo systemctl restart aed-central` (the database upgrades itself).
 * **Health check:** `GET /healthz`.
@@ -69,7 +69,23 @@ The server refuses logins and device calls that did not arrive over HTTPS (`X-Fo
    The Pi exchanges the code for **its own key** (stored hashed on the server, in `aedmon_config.json` mode 0600 on the Pi, masked in the Pi dashboard). The first report arrives within a minute; the cabinet turns *Online* on the Fleet page.
 4. To replace a Pi: create a new enrolment code for the same cabinet; the old key stops working at once. **Revoke device** does the same without a replacement.
 
-The one-time-code fields `central.url` and `central.enrollment_token` in the first-boot kit (`provision/`) are still not used by `aed-firstboot.sh`; enrolment is the manual command above for now.
+**Without typing on the Pi (new Pis):** with the provisioning kit, put the code on the drive and the Pi links itself on its first start:
+`.\aed-kit.ps1 copy -Token aede_XXXXXXXX -Site "Lobby"` (Windows, in `provision/`; the central address is asked once by `.\aed-kit.ps1 init`). `aed-firstboot.sh` runs `aedmon.py --enroll` after Tailscale is up, tries 5 times, and removes the code from the drive afterwards. The enrolment dialog on the platform shows both commands ready to copy.
+
+## Running it unattended
+
+**Pi (nothing to do):** `install-pi.sh` installs the monitor as a service that starts at power-on and restarts on a crash. Its systemd watchdog (90 s) restarts it if the picture analysis stops; a Wi-Fi watchdog timer repairs the network; `--hardware-watchdog` lets the Pi's own chip reboot a frozen Pi (test on the bench first); `--daily-backup` keeps a nightly copy of its settings and data.
+
+**Server on Windows:** right-click `deploy\windows\install-autostart.cmd` > *Run as administrator*, once. It makes the task "AED Central" that starts `run-central.cmd` when the PC starts (no login needed, SYSTEM account). `run-central.cmd` starts the server and starts it again 10 s after it stops for any reason. Log: `central_data\server.log` (rotated at 10 MB). Remove with `install-autostart.cmd remove`. Close a server started by hand first (the port can be used only once). If you publish the server with `tailscale serve`, use `tailscale serve --bg ...` so it survives a reboot. Set Windows to never sleep on this PC.
+
+**Server on Linux:** `deploy/aed-central.service` (`Type=notify`, `WatchdogSec=90`, `Restart=always`).
+
+**Self-watchdog:** every 15 s the server calls its own `/healthz` (on the address it listens on, never through a proxy) and checks that the scheduler ticked in the last 3 minutes. Healthy: it feeds the systemd watchdog. Four failed checks in a row (about a minute): it exits with code 70, and systemd or `run-central.cmd` starts a fresh copy. A crash already ends the process; this catches a hang. `"self_watchdog": false` in the config switches it off (then also remove `WatchdogSec` from the service file).
+
+**Database backups:** once a day (`"backup_hours": 24`, 0 = off) the scheduler writes a consistent copy with SQLite's online backup API to `<data_dir>/backups/central-YYYYMMDD-HHMMSS.db`, checks it (`PRAGMA integrity_check`) and keeps the newest 14 (`"backup_keep"`). Administration > Platform shows the last backup and has **Back up now** (at most once per 5 minutes). Pictures, clips and site images are files in the data folder, not in the database: copy the whole data folder to another disk or cloud folder regularly.
+*Restore:* stop the server, copy the chosen backup over `central.db` (delete `central.db-wal` and `central.db-shm` if present), start the server.
+
+**Pi software from the platform:** cabinet page > Actions > **Update software** (administrators; or Configuration > Commands for many cabinets). The Pi runs its own updater (`git` fetch of `main`, compile check, switch), restarts, and goes back to the previous version by itself if the new one does not come up twice. *Go back to the previous software* undoes the last update. The answer of each Pi (new version, "already the newest", or why it could not update, for example files edited on the Pi) appears on the cabinet's Device tab under *Recent commands*. Commands are remembered on the Pi, so a restart never makes it run the same command twice. Pis older than 4.13.0 answer "unknown command": update those once by hand (`git pull`, restart).
 
 ## Dashboard, site pages, pictures and live sensors (4.11.0)
 

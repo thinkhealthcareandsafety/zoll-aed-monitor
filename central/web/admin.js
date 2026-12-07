@@ -81,13 +81,24 @@ function viewRetention(p) {
   });
 }
 async function viewHealth(p) {
-  const d = await api("GET", "/api/platform/health"), mb = (b) => (b / 1e6).toFixed(1) + " MB";
+  const d = await api("GET", "/api/platform/health"), mb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : (b / 1e6).toFixed(1) + " MB");
   p.append(h("div", { class: "kpis" }, kpi("Scheduler", d.scheduler_ok ? "Running" : "Stopped", d.scheduler_ok ? "ok" : "critical", d.scheduler_ok ? null : "Last tick " + ago(d.scheduler_last_tick)),
     kpi("Disk free", mb(d.disk.free), d.disk.free / d.disk.total < 0.1 ? "warning" : "ok", "of " + mb(d.disk.total)),
     kpi("Notifications failed", d.notifications.failed, d.notifications.failed ? "warning" : "ok", d.notifications.pending + " waiting"),
     kpi("Commands waiting", d.pending_commands)),
   block("Details", h("div", { class: "card" }, h("dl", { class: "kv" }, [["Database version", d.schema_version], ["Cabinets / devices", d.cabinets + " / " + d.devices],
-    ["Pictures stored", mb(d.storage.snapshots)], ["Clips stored", mb(d.storage.clips)]].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])))));
+    ["Pictures stored", mb(d.storage.snapshots)], ["Clips stored", mb(d.storage.clips)]].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])))),
+  backups(d.backups, mb));
+}
+function backups(b, mb) {
+  const stale = !b.last || Date.now() / 1000 - b.last > (b.every_hours || 24) * 3600 * 1.5;
+  return block("Database backups", h("div", {},
+    h("div", { class: "card" }, h("dl", { class: "kv" }, [["Last backup", b.last ? fmtTime(b.last) + " · " + ago(b.last) : "none yet"],
+      ["Automatic", b.every_hours ? "every " + b.every_hours + " hours, newest copies kept" : "off (backup_hours is 0 in the server settings)"], ["Folder on the server", h("span", { class: "mono" }, b.folder)]]
+      .map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])), stale ? h("div", { class: "msg warn" }, "No recent backup. Make one now.") : null),
+    b.files.length ? table(["File", "Made", "Size"], b.files.map((f) => [h("span", { class: "mono" }, f.name), fmtTime(f.ts), mb(f.size)]), { resp: false }) : null),
+  { side: h("button", { class: "primary sm", type: "button", onclick: guard(null, async () => { const r = await api("POST", "/api/platform/backup"); toast("Backup written: " + r.name); await show(); }) }, "Back up now"),
+    sub: "A safe copy of the database, made while the server runs. Pictures and clips are separate files in the data folder: copy the whole folder to another disk now and then." });
 }
 
 async function show() {

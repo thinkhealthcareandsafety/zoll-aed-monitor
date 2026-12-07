@@ -105,7 +105,9 @@ async function editCabinet(id) {
 async function enrol(c) {
   const r = await api("POST", "/api/cabinets/" + c.id + "/enrollment");
   openDialog({ title: "Enrolment code · " + c.name, body: h("div", {}, h("p", {}, "Shown once, valid for 24 hours."), h("p", { class: "code mono" }, r.token),
-    h("p", { class: "small mut" }, "On the Pi run:"), h("pre", { class: "mono" }, "python3 aedmon.py --enroll https://" + location.host + " --token " + r.token)), actions: [{ label: "Done", kind: "primary" }] });
+    h("p", { class: "small mut" }, "New Pi with the provisioning kit (on the Windows PC, in the provision folder), so the Pi links itself on its first start:"),
+    h("pre", { class: "mono" }, ".\\aed-kit.ps1 copy -Token " + r.token + " -Site \"" + c.name + "\""),
+    h("p", { class: "small mut" }, "Or on a Pi that is already running:"), h("pre", { class: "mono" }, "python3 aedmon.py --enroll https://" + location.host + " --token " + r.token)), actions: [{ label: "Done", kind: "primary" }] });
 }
 function viewCabinets(p) {
   p.append(block("Cabinets", CABS.length ? table(["Cabinet", "Site", "Connection", ""], CABS.map((c) => [h("a", { class: "strong", href: "/cabinet?id=" + c.id }, c.name), c.site, connBadge(c.connection),
@@ -147,6 +149,7 @@ function viewCommands(p) {
     const targets = { cabinets: [...picks] }; if (groupSel.value) targets.group_id = Number(groupSel.value); if (siteSel.value) targets.site_id = Number(siteSel.value);
     if (!picks.size && !groupSel.value && !siteSel.value) throw new Error("Choose at least one cabinet, a group or a site.");
     if (type === "restart_monitor" && !(await confirmDlg("Restart the monitor program on all chosen cabinets?", { ok: "Restart", danger: true }))) return;
+    if (type === "update_software" && !(await confirmDlg("Update the software on all chosen cabinets? Each restarts once.", { ok: "Update" }))) return;
     const r = await api("POST", "/api/commands", { type, args, targets });
     toast(label + ": sent to " + r.cabinets.length + " cabinet(s). Each runs it at its next contact.");
   }) }, label);
@@ -155,7 +158,9 @@ function viewCommands(p) {
     h("fieldset", {}, h("legend", {}, "Or single cabinets"), h("div", { class: "checks" }, CABS.map((c) => h("label", { class: "check" },
       h("input", { type: "checkbox", onchange: (e) => (e.target.checked ? picks.add(c.id) : picks.delete(c.id)) }), c.site + " / " + c.name, " ", connBadge(c.connection)))))), { sub: "Commands wait up to 24 hours for a cabinet that is offline." }),
   block("2. Send a command", h("div", { class: "card" }, h("div", { class: "toolbar" }, send("take_snapshot", {}, "Take a picture"), send("record_clip", { seconds: 30 }, "Record 30 s clip"),
-    send("sync_now", {}, "Report now"), send("send_test_alert", {}, "Send test alert"), can("admin") ? send("restart_monitor", {}, "Restart monitor") : null))));
+    send("sync_now", {}, "Report now"), send("send_test_alert", {}, "Send test alert"),
+    can("admin") ? send("update_software", {}, "Update software") : null, can("admin") ? send("restart_monitor", {}, "Restart monitor") : null),
+    can("admin") ? h("p", { class: "small mut" }, "Update software: each cabinet downloads the newest version, restarts once, and goes back by itself if the new version does not start. The answer of each cabinet is on its Device tab.") : null)));
 }
 
 // ---- organisation defaults
