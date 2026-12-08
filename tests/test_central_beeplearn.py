@@ -106,6 +106,19 @@ class AnalysisTests(unittest.TestCase):
         old = run_learn(p, chirps=6, burst_seconds=10, interval_minutes=5)    # the first try: wrong burst length
         self.assertFalse(old["apply"])
 
+    def test_margin_leaves_room_either_side(self):
+        s = {"freq_min": 1800, "freq_max": 3200, "snr": 20.0, "loud_x": 10.0, "sweep": 500, "max_len": 0.3}
+        self.assertEqual(beeplearn.widen(s, 0.1), {"freq_min": 1700, "freq_max": 3300, "snr": 18.0, "loud_x": 9.0,
+                                                   "sweep": 450, "max_len": 0.33})
+        self.assertEqual(beeplearn.widen(s, 0), s)
+        self.assertEqual(beeplearn.widen(dict(s, freq_max=3850, snr=3.2), 0.2)["freq_max"], 3900)   # never past what the monitor hears
+        p = os.path.join(self.dir, "m.raw")
+        make_sound(p, 16, 5)
+        exact = run_learn(p, chirps=6, burst_seconds=10, interval_minutes=5, margin=0)
+        loose = run_learn(p, chirps=6, burst_seconds=10, interval_minutes=5, margin=0.2)
+        self.assertEqual(loose["settings"]["freq_min"], exact["settings"]["freq_min"] - 200)
+        self.assertIn("margin +/-20%", loose["message"])
+
     def test_no_bursts_means_no_change(self):
         p = os.path.join(self.dir, "none.raw")
         make_sound(p, 6, 0)
@@ -185,7 +198,7 @@ class LearnCommandTests(AgentCase):
         self.assertIn(self.cmd()["state"], ("delivered", "done"))
         self.agent.learn_thread.join(120)
         self.assertEqual(fed, [30 * 0.01])
-        self.assertEqual(self.mon.updates[-1]["audio"]["max_len"], 0.3)
+        self.assertEqual(self.mon.updates[-1]["audio"]["max_len"], 0.33)        # 0.3 s + 10% margin
         self.assertEqual(self.mon.cfg["audio"]["freq_max"], self.mon.updates[-1]["audio"]["freq_max"])
         self.poll()
         c = self.cmd()

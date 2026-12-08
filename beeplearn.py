@@ -98,7 +98,23 @@ def propose(mem):
     return s
 
 
-def learn(floor, events, total, chirps=6, burst_seconds=60, interval_minutes=30):
+def widen(s, margin):
+    """Leave room either side of the measured chirp (margin 0.1 = 10%): a slightly lower or higher, quieter
+    or longer chirp still counts. Pitch: margin x 1000 Hz more on each side (10% = 100 Hz)."""
+    if margin <= 0:
+        return dict(s)
+    w = dict(s)
+    extra = int(round(1000 * margin / 50.0) * 50)
+    w["freq_min"] = int(beepcal.clamp(s["freq_min"] - extra, 200, 3800))
+    w["freq_max"] = int(beepcal.clamp(s["freq_max"] + extra, 400, beepcal.MONITOR_MAX_HZ))
+    w["snr"] = round(max(3.0, s["snr"] * (1 - margin)), 1)
+    w["loud_x"] = round(max(1.5, s["loud_x"] * (1 - margin)), 1)
+    w["sweep"] = int(round(s["sweep"] * (1 - margin) / 50.0) * 50) if s["sweep"] else 0
+    w["max_len"] = round(min(3.0, s["max_len"] * (1 + margin)), 2)
+    return w
+
+
+def learn(floor, events, total, chirps=6, burst_seconds=60, interval_minutes=30, margin=0.1):
     interval = interval_minutes * 60.0
     res = {"ok": False, "apply": False, "settings": None, "bursts": 0, "events": len(events),
            "noise_rms": round(floor), "listened_minutes": round(total / 60.0, 1)}
@@ -113,7 +129,7 @@ def learn(floor, events, total, chirps=6, burst_seconds=60, interval_minutes=30)
     gaps = [y - x for x, y in zip(starts, starts[1:])]
     fit = [g for g in gaps if gap_fits(g, interval)]
     mem = [e for b in bursts for e in b]
-    s = propose(mem)
+    s = widen(propose(mem), margin)
     mem_ids = {id(e) for e in mem}
     others = [e for e in events if id(e) not in mem_ids]
     false = sum(1 for e in others if beepcal.passes(e, s))
@@ -141,8 +157,9 @@ def learn(floor, events, total, chirps=6, burst_seconds=60, interval_minutes=30)
     if beepcal.pct([e["f_peak"] for e in mem], 95) > beepcal.MONITOR_MAX_HZ - 100:
         why.append("the chirp is near the highest pitch the monitor can hear")
     res["apply"] = not why
-    sets = "%d-%d Hz, strength %s, sweep %s, loudness %sx, length %s s" % (
-        s["freq_min"], s["freq_max"], s["snr"], s["sweep"], s["loud_x"], s["max_len"])
+    res["margin_percent"] = int(round(margin * 100))
+    sets = "(margin +/-%d%%) %d-%d Hz, strength %s, sweep %s, loudness %sx, length %s s" % (
+        res["margin_percent"], s["freq_min"], s["freq_max"], s["snr"], s["sweep"], s["loud_x"], s["max_len"])
     res["message"] = ("Heard %s. %s: %s." % (what, "Settings" if res["apply"] else "Not applied (" + "; ".join(why) + "). Proposed", sets))
     return res
 
@@ -352,6 +369,7 @@ def main():
     ap.add_argument("--chirps", type=int, default=6, help="chirps in one burst (default 6)")
     ap.add_argument("--burst-seconds", type=float, default=60, help="time from the first to the last chirp of a burst (default 60)")
     ap.add_argument("--interval-minutes", type=float, default=30, help="time from one burst to the next (default 30)")
+    ap.add_argument("--margin", type=float, default=10, help="room either side of the measured chirp, in %% (default 10; 0 = exact)")
     ap.add_argument("--no-apply", action="store_true", help="only show the settings, do not save them")
     ap.add_argument("--keep", action="store_true", help="keep the recorded sound file")
     ap.add_argument("--json", action="store_true", help="print one JSON object (no questions, nothing saved)")
@@ -376,7 +394,8 @@ def main():
     else:
         if len(events) > beepcal.MAX_EVENTS:
             events = sorted(sorted(events, key=lambda e: -e["ratio"])[:beepcal.MAX_EVENTS], key=lambda e: e["t"])
-        res = learn(floor, events, total, a.chirps, a.burst_seconds, a.interval_minutes)
+        res = learn(floor, events, total, a.chirps, a.burst_seconds, a.interval_minutes,
+                    max(0.0, min(a.margin, 50.0)) / 100.0)
     if a.listen:
         if a.keep:
             print("Sound file kept: %s" % path)
