@@ -1,0 +1,224 @@
+"""Learning the AED beep: the analysis (beeplearn.py), the server command and the Pi agent's listening job.
+    python3 -m unittest tests.test_central_beeplearn -v"""
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+
+import numpy as np
+
+import beepcal
+import beeplearn
+import centralagent
+from tests.test_central_agent import AgentCase
+
+RATE = 8000
+
+
+def make_sound(path, minutes, interval_min, chirps=6, gap=1.6, seed=1, others=8):
+    """Noise, a burst of `chirps` rising chirps (2100 -> 3200 Hz, 0.12 s) every interval, and a few other tones."""
+    total = int(minutes * 60)
+    rng = np.random.default_rng(seed)
+    x = rng.normal(0, 150, total * RATE)
+
+    def tone(t0, f0, f1, d, amp):
+        n = int(d * RATE)
+        tt = np.arange(n) / RATE
+        i = int(t0 * RATE)
+        x[i:i + n] += amp * np.sin(2 * np.pi * (f0 * tt + (f1 - f0) * tt * tt / (2 * d))) * np.hanning(n)
+
+    if interval_min:
+        for b in range(30, total - 15, int(interval_min * 60)):
+            for k in range(chirps):
+                tone(b + k * gap, 2100, 3200, 0.12, 3000)
+    for t in rng.uniform(5, total - 5, others):            # door clunks, other machines: a longer, lower tone
+        tone(t, 1000, 1000, 0.5, 2500)
+    np.clip(x, -32767, 32767).astype("<i2").tofile(path)
+
+
+def run_learn(path, **rule):
+    pcm = beepcal.Pcm(path, RATE)
+    floor, events = beepcal.analyse(pcm, lo=800)
+    total = pcm.n / float(RATE)
+    pcm.close()
+    return beeplearn.learn(floor, events, total, **rule)
+
+
+class AnalysisTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir)
+
+    def test_finds_the_bursts_and_proposes_settings_that_hear_every_chirp(self):
+        p = os.path.join(self.dir, "good.raw")
+        make_sound(p, 16, 5)
+        r = run_learn(p, chirps=6, burst_seconds=10, interval_minutes=5)
+        self.assertTrue(r["ok"] and r["apply"], r["message"])
+        self.assertEqual((r["bursts"], r["chirps_per_burst"], r["missed"]), (4, 6, 0))
+        self.assertEqual(r["interval_minutes_heard"], 5.0)
+        s = r["settings"]
+        self.assertLessEqual(s["freq_min"], 2400)
+        self.assertGreaterEqual(s["freq_max"], 3000)
+        self.assertEqual(r["false_per_hour"], 0)
+        self.assertIn("Heard 4 bursts", r["message"])
+
+    def test_no_bursts_means_no_change(self):
+        p = os.path.join(self.dir, "none.raw")
+        make_sound(p, 6, 0)
+        r = run_learn(p, chirps=6, burst_seconds=10, interval_minutes=5)
+        self.assertFalse(r["ok"] or r["apply"])
+        self.assertIn("No chirp bursts", r["message"])
+
+    def test_bursts_off_the_rule_are_reported_but_not_applied(self):
+        p = os.path.join(self.dir, "rule.raw")
+        make_sound(p, 16, 5)
+        r = run_learn(p, chirps=6, burst_seconds=10, interval_minutes=30)    # they come every 5 min, not 30
+        self.assertTrue(r["ok"])
+        self.assertFalse(r["apply"])
+        self.assertIn("did not repeat every 30 min", r["message"])
+        self.assertIsNotNone(r["settings"])
+
+    def test_cli_prints_json(self):
+        p = os.path.join(self.dir, "short.raw")
+        np.zeros(RATE, "<i2").tofile(p)                                     # 1 s: too little sound
+        import subprocess
+        import sys
+        out = subprocess.run([sys.executable, "beeplearn.py", "--file", p, "--json"], stdout=subprocess.PIPE,
+                             cwd=os.path.dirname(os.path.abspath(beeplearn.__file__)))
+        r = json.loads(out.stdout)
+        self.assertEqual(out.returncode, 1)
+        self.assertFalse(r["apply"])
+        self.assertIn("Too little sound", r["message"])
+
+
+class LearnCommandTests(AgentCase):
+    def setUp(self):
+        super().setUp()
+        self.agent.learn_scale = 0.01            # one "minute" lasts 0.6 s
+        self.agent.learn_tick = 0.02
+        self.sound = os.path.join(self.tmp.name, "sound.raw")
+
+    def tearDown(self):
+        self.agent.learn_stop.set()
+        if self.agent.learn_thread:
+            self.agent.learn_thread.join(60)
+        super().tearDown()
+
+    def send(self, expect=200, **args):
+        return self.api("POST", "/api/commands", {"type": "learn_beep", "args": args, "targets": {"cabinets": [self.cab]}},
+                        expect=expect)
+
+    def poll(self):
+        self.t += 61
+        self.agent.poll()
+
+    def cmd(self):
+        return self.db.one("SELECT state,result,args_json FROM commands WHERE type='learn_beep'")
+
+    def test_server_checks_the_rule(self):
+        self.send()
+        self.assertEqual(json.loads(self.cmd()["args_json"]),
+                         {"minutes": 120, "chirps": 6, "burst_seconds": 10, "interval_minutes": 30})
+        self.send(expect=400, minutes=10)
+        self.send(expect=400, chirps=0)
+        self.send(expect=400, minutes=40, interval_minutes=30)        # would hear only one burst
+        self.send(expect=400, minutes=True)
+
+    def test_listens_then_sets_the_detector_and_answers_once_finished(self):
+        make_sound(self.sound, 16, 5)
+        fed = []
+
+        def record(path, seconds):                       # the microphone: copy the recording into the tap
+            self.assertTrue(self.mon.cfg["audio"]["enabled"])
+            shutil.copy(self.sound, path)
+            fed.append(seconds)
+        self.agent._learn_record = record
+        self.send(minutes=30, interval_minutes=5)
+        self.poll()
+        self.assertTrue(self.agent.learning() or self.mon.updates)
+        self.assertEqual(self.agent.results, [])         # no answer yet: it is still listening
+        self.poll()                                      # redelivered while listening: ignored, not "already done"
+        self.assertIn(self.cmd()["state"], ("delivered", "done"))
+        self.agent.learn_thread.join(120)
+        self.assertEqual(fed, [30 * 0.01])
+        self.assertEqual(self.mon.updates[-1]["audio"]["max_len"], 0.3)
+        self.assertEqual(self.mon.cfg["audio"]["freq_max"], self.mon.updates[-1]["audio"]["freq_max"])
+        self.poll()
+        c = self.cmd()
+        self.assertEqual(c["state"], "done", c["result"])
+        self.assertIn("Heard 4 bursts", c["result"])
+        self.assertTrue(c["result"].endswith("Applied."))
+        self.assertNotIn("learn", self.agent.state)
+        self.assertEqual([f for f in os.listdir(self.tmp.name) if f.startswith("beeplearn_")], [])   # sound deleted
+        self.poll()
+        self.assertNotIn("already done", self.cmd()["result"])
+
+    def test_nothing_changes_when_no_beep_is_heard(self):
+        make_sound(self.sound, 8, 0)
+        self.agent._learn_record = lambda path, seconds: shutil.copy(self.sound, path)
+        self.send(minutes=30, interval_minutes=5)
+        self.poll()
+        self.agent.learn_thread.join(120)
+        self.poll()
+        c = self.cmd()
+        self.assertEqual(c["state"], "failed")
+        self.assertIn("No chirp bursts", c["result"])
+        self.assertEqual(self.mon.updates, [])
+
+    def test_records_from_the_monitor_microphone(self):
+        self.mon.audio_tap = None
+        chunk = b"\x01\x00" * 400
+        stop = threading.Event()
+
+        def audio_loop():                               # what aedmon's audio loop does with the tap
+            while not stop.is_set():
+                tap = self.mon.audio_tap
+                if tap is not None:
+                    try:
+                        tap.write(chunk)
+                    except ValueError:
+                        pass
+                time.sleep(0.005)
+        th = threading.Thread(target=audio_loop, daemon=True)
+        th.start()
+        p = os.path.join(self.tmp.name, "tap.raw")
+        self.agent._learn_record(p, 0.3)
+        stop.set()
+        th.join(2)
+        self.assertIsNone(self.mon.audio_tap)
+        self.assertGreater(os.path.getsize(p), 0)
+        self.assertEqual(os.path.getsize(p) % len(chunk), 0)
+
+    def test_a_second_request_while_listening_is_refused(self):
+        go = threading.Event()
+        self.agent._learn_record = lambda path, seconds: go.wait(30)
+        self.agent.run_command({"id": 901, "type": "learn_beep", "args": {}})
+        self.agent.run_command({"id": 902, "type": "learn_beep", "args": {}})
+        self.assertEqual(self.agent.results[-1]["id"], 902)
+        self.assertFalse(self.agent.results[-1]["ok"])
+        self.assertIn("already listening", self.agent.results[-1]["result"])
+        go.set()
+        self.agent.learn_thread.join(30)
+        self.assertIn("no sound from the microphone", self.agent.results[-1]["result"])
+
+    def test_a_restart_while_listening_is_reported(self):
+        self.agent.state["learn"] = {"id": 77, "until": self.t + 3600, "file": os.path.join(self.tmp.name, "beeplearn_77.raw")}
+        open(self.agent.state["learn"]["file"], "wb").close()
+        self.agent.save_state()
+        again = centralagent.CentralAgent(self.mon, transport=self.tr, clock=lambda: self.t, state_dir=self.tmp.name)
+        self.assertEqual(again.results[-1]["id"], 77)
+        self.assertFalse(again.results[-1]["ok"])
+        self.assertIn("restart", again.results[-1]["result"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "beeplearn_77.raw")))
+        again.outbox.db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

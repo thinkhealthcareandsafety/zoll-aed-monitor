@@ -13,6 +13,25 @@ async function runCmd(type, args, what) {
   toast(what + " sent. The cabinet runs it at its next contact (within about " + (c.command_poll_seconds ? c.command_poll_seconds + " seconds" : c.report_minutes + " minutes") + ").");
 }
 
+// The cabinet listens for a while, finds the AED's chirp bursts by their rule and sets the beep detector itself.
+function learnBeepDlg(c) {
+  const f = [["minutes", "Listen for (minutes)", 120, 30, 240, "2 hours hears about 4 bursts. The monitor keeps working while it listens."],
+    ["chirps", "Chirps in one burst", 6, 2, 20, ""], ["burst_seconds", "One burst lasts (seconds)", 10, 2, 60, ""],
+    ["interval_minutes", "Time from one burst to the next (minutes)", 30, 5, 240, ""]];
+  const inputs = {};
+  const body = h("div", {}, h("p", {}, "Use this after the microphone has been moved. " + c.name + " listens without stopping, finds the AED's chirp bursts by the rule below, " +
+      "measures the chirp and sets the beep detector by itself. The answer appears under Recent commands when it is finished."),
+    f.map(([k, label, v, lo, hi, hint]) => { inputs[k] = h("input", { id: "lb-" + k, type: "number", min: lo, max: hi, step: "1", value: v });
+      return h("div", { class: "field" }, h("label", { for: "lb-" + k }, label), inputs[k], h("div", { class: "hint" }, (hint ? hint + " " : "") + "Allowed " + lo + " to " + hi + ".")); }),
+    h("p", { class: "small mut" }, "The settings are changed only when the bursts repeat on this rule and other sounds would not set the detector off. Otherwise the proposed settings are shown and nothing changes."));
+  openDialog({ title: "Learn the AED beep", body, actions: [{ label: "Cancel" }, { label: "Start listening", kind: "primary", onClick: async () => {
+    const args = {};
+    for (const [k, , , lo, hi] of f) { const v = Number(inputs[k].value); if (!Number.isFinite(v) || v < lo || v > hi) { inputs[k].focus(); toast("Check: " + k.replace("_", " ") + " must be " + lo + " to " + hi + ".", "err"); return false; } args[k] = v; }
+    await runCmd("learn_beep", args, "Beep learning (" + args.minutes + " min)");
+    setTimeout(show, 300);
+  } }] });
+}
+
 // ---- header
 function header() {
   const c = D.cabinet, s = D.state;
@@ -23,6 +42,7 @@ function header() {
     { label: "Send a test alert", icon: "bell", onClick: guard(null, () => runCmd("send_test_alert", {}, "Test alert")) });
   items.push({ label: "Download readings (CSV, 30 days)", icon: "download", onClick: () => { location.href = "/api/reports/readings.csv?cabinet_id=" + c.id + "&hours=720"; } });
   if (can("admin")) items.push({ label: "Edit settings", icon: "config", onClick: () => { location.href = "/config?cabinet=" + c.id; } },
+    { label: "Learn the AED beep…", icon: "pulse", onClick: () => learnBeepDlg(c) },
     { label: "Update software", icon: "download", onClick: guard(null, async () => {
       if (await confirmDlg("Update the monitor software on " + c.name + " to the newest version? It restarts once (about a minute) and goes back by itself if the new version does not start.", { ok: "Update" }))
         await runCmd("update_software", {}, "Update"); }) },
@@ -55,7 +75,7 @@ function alertCard(a) {
 function viewOverview(p) {
   const c = D.cabinet, s = D.state;
   const exp = (d) => (d == null ? "–" : d >= 0 ? d + " days left" : "Expired");
-  p.append(D.alerts.length ? block("Open alerts", h("div", { class: "grid" }, D.alerts.map(alertCard))) : null,
+  p.append(D.alerts.length ? block("Open alerts", h("div", { class: "grid" }, D.alerts.map(alertCard))) : "",
     h("div", { class: "grid two" },
       block("Status", h("div", { class: "card" }, kv([["AED status", statusBadge(s)], ["Detail", s.detail], ["Connection", connBadge(s.connection)],
         ["Last report", s.last_report_at ? ago(s.last_report_at) + " · " + fmtTime(s.last_report_at) : "never"],
@@ -150,7 +170,7 @@ async function viewMaintenance(p) {
       h("div", { class: "formfoot" }, h("button", { class: "primary", type: "submit", onclick: guard(null, async () => {
         await api("POST", "/api/cabinets/" + ID + "/maintenance", { kind: kind.value, note: note.value, due_date: kind.value === "task" ? due.value : "" }); toast("Logged."); await show(); }) }, "Add to log")));
   }
-  p.append(form ? block("Add an entry", form) : null,
+  p.append(form ? block("Add an entry", form) : "",
     block("Log", mt.entries.length ? table(["Date", "Kind", "Note", "By", ""], mt.entries.map((m) => [fmtTime(m.ts), KIND[m.kind] || m.kind,
       h("div", {}, m.note || "–", m.due_date ? h("div", { class: "small mut" }, "Due " + m.due_date) : null), m.by || "–",
       m.kind === "task" ? (m.done ? badge("ok", "Done") : can("operator") ? h("button", { class: "sm", type: "button", onclick: guard(null, async () => { await api("POST", "/api/maintenance/" + m.id + "/done", {}); toast("Marked done."); await show(); }) }, "Mark done") : badge("warning", "To do")) : ""]))
@@ -159,12 +179,12 @@ async function viewMaintenance(p) {
 
 // ---- device
 const CMD_WORD = { sync_now: "Report now", take_snapshot: "Take a picture", record_clip: "Record a clip", send_test_alert: "Test alert", restart_monitor: "Restart",
-  update_software: "Update software", rollback_software: "Go back to previous software", change_server: "Move to a new server" };
+  update_software: "Update software", rollback_software: "Go back to previous software", change_server: "Move to a new server", learn_beep: "Learn the AED beep" };
 const CMD_STATE = { pending: ["info", "Waiting"], delivered: ["info", "Sent to the cabinet"], done: ["ok", "Done"], failed: ["critical", "Failed"], expired: ["offline", "Expired"] };
 async function commandLog() {
   const r = await api("GET", "/api/commands?cabinet_id=" + ID);
   return block("Recent commands", r.commands.length ? table(["Sent", "Command", "State", "Answer from the cabinet"], r.commands.slice(0, 20).map((k) => [fmtTime(k.created_at), CMD_WORD[k.type] || k.type,
-    badge(CMD_STATE[k.state] ? CMD_STATE[k.state][0] : "unknown", CMD_STATE[k.state] ? CMD_STATE[k.state][1] : k.state), k.result || "–"]))
+    k.type === "learn_beep" && k.state === "delivered" ? badge("info", "Listening…") : badge(CMD_STATE[k.state] ? CMD_STATE[k.state][0] : "unknown", CMD_STATE[k.state] ? CMD_STATE[k.state][1] : k.state), k.result || "–"]))
     : h("div", { class: "card" }, h("div", { class: "empty" }, "No commands sent yet.")), { sub: "Commands wait up to 24 hours for a cabinet that is offline." });
 }
 async function viewDevice(p) {

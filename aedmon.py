@@ -1251,6 +1251,7 @@ class Monitor:
         self.analyze_alive = mono()
         self.cam_restart = threading.Event()
         self.audio_restart = threading.Event()
+        self.audio_tap = None                      # open file: the audio loop also writes the raw sound there (beep learning)
         self.stream_lock = threading.Lock()
         self.web_off = threading.Event()         # set while the dashboard is switched off
         self.stream_clients = 0
@@ -2149,6 +2150,12 @@ class Monitor:
                                         "No sound from device '%s'. Check the USB microphone." % a["device"])
                         break
                     tn += hop_s
+                    tap = self.audio_tap
+                    if tap is not None:
+                        try:
+                            tap.write(raw)
+                        except (OSError, ValueError):     # closed or disk full: stop copying
+                            self.audio_tap = None
                     if np:
                         fresh = np.frombuffer(raw, dtype="<i2")
                         ring.write(fresh)

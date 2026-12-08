@@ -26,7 +26,7 @@ SNAP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{4,80}\.jpg$")
 IMG_MIME = {b"\xff\xd8\xff": ("image/jpeg", ".jpg"), b"\x89PNG": ("image/png", ".png")}
 COMMANDS = {"sync_now": "operator", "take_snapshot": "operator", "record_clip": "operator",
             "send_test_alert": "operator", "restart_monitor": "admin", "update_software": "admin", "rollback_software": "admin",
-            "change_server": "admin"}
+            "change_server": "admin", "learn_beep": "admin"}
 COMMAND_TTL = 24 * 3600
 DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})?$")
 
@@ -566,6 +566,18 @@ class App:
             url = str(args.get("url", "")).strip().rstrip("/")
             need(re.match(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?$", url), "The new address must look like https://aed.example.com")
             args = {"url": url}
+        elif t == "learn_beep":           # listen for a while, find the AED's chirp bursts, set the detector by itself
+            rules = {"minutes": (30, 240, 120), "chirps": (2, 20, 6), "burst_seconds": (2, 60, 10),
+                     "interval_minutes": (5, 240, 30)}
+            out = {}
+            for k, (lo, hi, dflt) in rules.items():
+                v = args.get(k, dflt)
+                need(isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi,
+                     "%s must be %s to %s." % (k, lo, hi))
+                out[k] = int(v) if k != "burst_seconds" else v
+            need(out["minutes"] >= out["interval_minutes"] * 1.5,
+                 "Listen at least 1.5 times the time between bursts, so two bursts are heard.")
+            args = out
         else:
             args = {}
         tg = d.get("targets") or {}

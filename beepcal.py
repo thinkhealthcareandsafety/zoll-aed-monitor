@@ -228,6 +228,22 @@ def passes(e, s):
             and (not s["sweep"] or rise >= s["sweep"]) and s["freq_min"] <= e["f_peak"] <= s["freq_max"])
 
 
+def propose(mem):
+    """Detector settings that accept every beep in mem (the AED's beeps) with some margin."""
+    ff, fl, fp = [e["f_first"] for e in mem], [e["f_last"] for e in mem], [e["f_peak"] for e in mem]
+    dur, rise = [e["dur"] for e in mem], [e["f_last"] - e["f_first"] for e in mem]
+    loud, ratio = [e["loud"] for e in mem], [e["ratio"] for e in mem]
+    lowest, highest = min(ff + fl + fp), max(ff + fl + fp)
+    s = {"freq_min": int(clamp(round((lowest - 300) / 50) * 50, 200, 3800)),
+         "freq_max": int(clamp(round((highest + 300) / 50) * 50, 400, MONITOR_MAX_HZ)),
+         "snr": round(clamp(0.8 * pct(ratio, 10), 3, 30), 1),
+         "loud_x": round(clamp(0.7 * pct(loud, 10), 1.5, 20), 1),
+         "sweep": int(round(clamp(0.5 * pct(rise, 10), 200, 1500) / 50) * 50) if statistics.median(rise) >= 400 else 0,
+         "max_len": round(clamp(1.5 * max(dur), 0.3, 3.0), 1)}
+    s["freq_max"] = max(s["freq_max"], s["freq_min"] + 200)
+    return s
+
+
 def clock(t, start):
     return time.strftime("%H:%M:%S", time.localtime(start + t)) if start else hms(t)
 
@@ -341,14 +357,8 @@ def main():
         print("  bursts start about every %s (from %s to %s)" % (hms(statistics.median(sg)), hms(min(sg)), hms(max(sg))))
     print("  other loud sounds not like the beep: %d" % len(others))
 
-    lowest, highest = min(ff + fl + fp), max(ff + fl + fp)
-    s = {"freq_min": int(clamp(round((lowest - 300) / 50) * 50, 200, 3800)),
-         "freq_max": int(clamp(round((highest + 300) / 50) * 50, 400, MONITOR_MAX_HZ)),
-         "snr": round(clamp(0.8 * pct(ratio, 10), 3, 30), 1),
-         "loud_x": round(clamp(0.7 * pct(loud, 10), 1.5, 20), 1),
-         "sweep": int(round(clamp(0.5 * pct(rise, 10), 200, 1500) / 50) * 50) if statistics.median(rise) >= 400 else 0,
-         "max_len": round(clamp(1.5 * max(dur), 0.3, 3.0), 1)}
-    s["freq_max"] = max(s["freq_max"], s["freq_min"] + 200)
+    highest = max(ff + fl + fp)
+    s = propose(mem)
     false = sum(1 for e in others if passes(e, s))
     print("\nPROPOSED SETTINGS (audio):")
     for k in ("freq_min", "freq_max", "snr", "sweep", "loud_x", "max_len"):

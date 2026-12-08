@@ -20,6 +20,8 @@ import json
 import logging
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -193,6 +195,7 @@ class CentralAgent:
         os.makedirs(os.path.join(self.dir, "central_clips"), exist_ok=True)
         self.outbox = Outbox(os.path.join(self.dir, "central_outbox.db"))
         self.state_path = os.path.join(self.dir, "central_state.json")
+        self.state_lock = threading.Lock()
         self.state = {"cursor": 0.0, "event_id": 0, "slot": -1, "config": DEFAULT_REMOTE, "config_version": 0}
         try:
             with open(self.state_path) as f:
@@ -206,6 +209,15 @@ class CentralAgent:
         self.fail, self.retry_at, self.last_ok = 0, 0.0, 0.0
         self.sync_requested = False
         self.results = list(self.state.pop("pending_results", []))   # command results waiting to go back (kept over a restart)
+        self.learn_thread, self.learn_stop = None, threading.Event()
+        old = self.state.pop("learn", None)       # beep learning cut off by a restart: say so, and clean up
+        if old:
+            self.results.append({"id": old.get("id"), "ok": False,
+                                 "result": "stopped by a restart of the cabinet; nothing was changed. Send it again."})
+            try:
+                os.remove(old.get("file", ""))
+            except OSError:
+                pass
         self.rec = None                         # (thread, until, reason)
         self.rec_lock = threading.Lock()
         self.last_urgent, self.prev_status, self.prev_door, self.urgent_pending = -1e9, None, None, False
@@ -222,10 +234,11 @@ class CentralAgent:
         return self.clock() > MIN_VALID_CLOCK
 
     def save_state(self):
-        tmp = self.state_path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(self.state, f)
-        os.replace(tmp, self.state_path)
+        with self.state_lock:                     # the beep learning thread saves too
+            tmp = self.state_path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(self.state, f)
+            os.replace(tmp, self.state_path)
 
     # ---------------------------------------------------------------- reports
     def slot(self, now):
@@ -263,9 +276,9 @@ class CentralAgent:
             "expiry": {"pads": site.get("pads_expiry", ""), "battery": site.get("battery_expiry", "")},
             "events": [{"id": e[0], "ts": e[1], "level": e[2], "code": (e[3] or "")[:32], "message": e[4] or "",
                         "snapshot": os.path.basename(e[5]) if e[5] else ""} for e in evs],
-            "command_results": self.results,
+            "command_results": list(self.results),
         }
-        self.results = []                      # they travel inside this report (which is buffered on disk)
+        del self.results[:len(rep["command_results"])]   # they travel inside this report (which is buffered on disk)
         self.queue_snapshots(evs)
         if evs:
             st["event_id"] = evs[-1][0]
@@ -453,13 +466,14 @@ class CentralAgent:
             self.run_command(cmd)
 
     def poll(self):
+        sent = list(self.results)                 # results added meanwhile (beep learning thread) wait for the next poll
         try:
             code, resp = self.transport.post("/api/v1/device/poll", {"config_version": self.state["config_version"],
-                                                                     "sent_at": self.now(), "command_results": self.results})
+                                                                     "sent_at": self.now(), "command_results": sent})
         except TransportError:
             return
         if code == 200:
-            self.results = []
+            del self.results[:len(sent)]
             self._ok(resp)
 
     # ---------------------------------------------------------------- configuration and commands
@@ -523,6 +537,8 @@ class CentralAgent:
         t, ok, msg = cmd.get("type"), True, "ok"
         cid = cmd.get("id")
         done = self.state.setdefault("done_commands", [])
+        if cid is not None and self.learning() and self.state.get("learn", {}).get("id") == cid:
+            return                                    # still listening: the answer comes when it is finished
         if cid is not None and cid in done:          # already carried out (for example before a restart): only answer again
             self.results.append({"id": cid, "ok": True, "result": "already done"})
             return
@@ -556,6 +572,11 @@ class CentralAgent:
                     restart = True
             elif t == "change_server":
                 msg = self._change_server(cmd)
+            elif t == "learn_beep":
+                msg = self._learn_start(cmd)
+                if msg is None:                       # started: the answer is sent when it is finished
+                    return
+                ok = False
             elif t == "rollback_software":
                 msg = "back to %s; restarting" % self.mon.updater.undo()
                 restart = True
@@ -570,6 +591,93 @@ class CentralAgent:
         self.answered_elsewhere = False
         if restart:                                   # only after the result is recorded, so it survives the restart
             self._restart_after()
+
+    # ---------------------------------------------------------------- learning the AED beep
+    LEARN_ARGS = {"minutes": (30, 240, 120), "chirps": (2, 20, 6), "burst_seconds": (2, 60, 10),
+                  "interval_minutes": (5, 240, 30)}
+    learn_tick = 1.0                                  # seconds between checks while listening (tests make it short)
+    learn_scale = 60.0                                # seconds per "minute" (tests make it short)
+
+    def learning(self):
+        return self.learn_thread is not None and self.learn_thread.is_alive()
+
+    def _learn_start(self, cmd):
+        """Start listening in the background. Returns None when started, else the reason it was not."""
+        if self.learning():
+            left = max(0, self.state.get("learn", {}).get("until", 0) - self.clock())
+            return "already listening (%d min left)" % (left // 60 + 1)
+        a, args = cmd.get("args") or {}, {}
+        for k, (lo, hi, dflt) in self.LEARN_ARGS.items():
+            v = a.get(k, dflt)
+            args[k] = max(lo, min(hi, v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else dflt
+        path = os.path.join(self.dir, "beeplearn_%s.raw" % cmd.get("id"))
+        seconds = args["minutes"] * self.learn_scale
+        self.state["learn"] = {"id": cmd.get("id"), "until": self.clock() + seconds, "file": path}
+        self.save_state()
+        self.learn_stop.clear()
+        self.learn_thread = threading.Thread(target=self._learn, args=(cmd.get("id"), path, seconds, args),
+                                             name="beeplearn", daemon=True)
+        self.learn_thread.start()
+        log.info("central: learning the AED beep for %d min", args["minutes"])
+        return None
+
+    def _learn_record(self, path, seconds):
+        a = self.mon.cfg.get("audio", {})
+        end = time.monotonic() + seconds
+        with open(path, "wb") as f:
+            if a.get("enabled"):                      # the monitor owns the microphone: copy its sound
+                self.mon.audio_tap = f
+                try:
+                    while time.monotonic() < end and not self.learn_stop.is_set():
+                        self.learn_stop.wait(self.learn_tick)
+                finally:
+                    self.mon.audio_tap = None
+            else:                                     # beep detection is off: the microphone is free
+                proc = subprocess.Popen(["arecord", "-q", "-D", a.get("device", "default"), "-f", "S16_LE", "-r", "8000",
+                                         "-c", "1", "-t", "raw", "-d", str(max(1, int(seconds)))],
+                                        stdout=f, stderr=subprocess.DEVNULL)
+                try:
+                    proc.wait()
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+    def _learn_analyse(self, path, args):
+        cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "beeplearn.py"), "--file", path,
+               "--rate", "8000", "--chirps", str(args["chirps"]), "--burst-seconds", str(args["burst_seconds"]),
+               "--interval-minutes", str(args["interval_minutes"]), "--json"]
+        out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3600,
+                             preexec_fn=lambda: os.nice(10)).stdout     # low priority: the monitor comes first
+        return json.loads(out.decode("utf-8", "replace").strip().splitlines()[-1])
+
+    def _learn(self, cid, path, seconds, args):
+        ok, msg = False, "learning failed"
+        try:
+            self._learn_record(path, seconds)
+            if not os.path.exists(path) or os.path.getsize(path) < 8000 * 2 * 10:
+                raise RuntimeError("no sound from the microphone (is it connected?)")
+            r = self._learn_analyse(path, args)
+            msg = str(r.get("message") or "no answer from the analysis")
+            if r.get("apply") and isinstance(r.get("settings"), dict):
+                self.mon.update_config({"audio": r["settings"]})
+                ok, msg = True, msg + " Applied."
+                try:                                  # shows in the cabinet's event list too
+                    self.mon.store.event("info", "BEEP_LEARNED", msg[:300])
+                except Exception:
+                    pass
+        except Exception as e:
+            log.exception("central: beep learning")
+            msg = "learning failed: %s" % str(e)[:200]
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        self.results.append({"id": cid, "ok": ok, "result": msg[:300]})
+        self.state.pop("learn", None)
+        self.save_state()
+        self.sync_requested = True                    # send the answer soon
+        log.info("central: beep learning finished: %s", msg)
 
     # ---------------------------------------------------------------- evidence clips
     def start_recording(self, reason, seconds, fps):
