@@ -1,6 +1,6 @@
 # AED profiles: supporting more than one AED model
 
-Status: **design, not built** (2026-11-25). The ZOLL facts from the manuals are in [zoll-aed-plus.md](zoll-aed-plus.md) (2026-12-08). Goal: the monitor supports other AED models (first target: **ZOLL AED Plus**) without a rewrite. Today everything assumes the Defibtech Lifeline: a flashing status LED and a chirp pattern. A "profile" collects everything that is specific to one model.
+Status: **first version built** (2026-12-08): setting `aed.profile` (`defibtech_lifeline` default, `zoll_aed_plus`), the ZOLL window reader in `zollwindow.py` (shared with `zolltrain.py`), ZOLL status texts; see *5. Switch the monitor to the ZOLL* in [zoll-camera-training.md](zoll-camera-training.md). Design notes below (2026-11-25). The ZOLL facts from the manuals are in [zoll-aed-plus.md](zoll-aed-plus.md) (2026-12-08). Goal: the monitor supports other AED models (first target: **ZOLL AED Plus**) without a rewrite. Today everything assumes the Defibtech Lifeline: a flashing status LED and a chirp pattern. A "profile" collects everything that is specific to one model.
 
 ## What a profile contains
 | Part | Defibtech Lifeline (today) | ZOLL AED Plus (to verify) |

@@ -75,6 +75,7 @@ import callmgr   # call-list safety rules (refuses emergency numbers)
 import climate   # cabinet temperature and humidity sensor
 import callflow  # call button: hold detection and calling the contacts in order
 import baresip_ctl  # talks to baresip (VoIP) over its local control port
+import zollwindow   # ZOLL AED Plus: reads the status window (green tick / red X) with the rule zolltrain.py learned
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -100,6 +101,13 @@ DEFAULT_CONFIG = {
     "site": {"name": "AED 1", "location": "",
              "aed_model": "", "aed_serial": "", "installed": "", "last_service": "", "contact": "",
              "pads_expiry": "", "battery_expiry": ""},      # dates as YYYY-MM-DD; shown on the dashboard
+    "aed": {"profile": "defibtech_lifeline"},   # which AED is in the cabinet: how the camera reads it (PROFILES)
+    "zoll": {                     # ZOLL AED Plus only (aed.profile = zoll_aed_plus); docs/zoll-camera-training.md
+        "tick_seconds": 10,       # the green tick must be read this long before the AED counts as ready
+        "x_seconds": 60,          # the red X must be read this long before "not ready" (it shows ~5 s at power-on)
+        "unclear_seconds": 120,   # window not readable this long = "not readable" warning
+        "fps": 2,                 # pictures a second: the window is a still symbol, no flash to catch
+    },
     "camera": {
         "format": "yuv",          # yuv (fast, recommended) or mjpeg (fallback)
         "width": 640, "height": 480,
@@ -189,6 +197,8 @@ RANGES = {
     "climate.temp_high_warn": (20, 80), "climate.temp_high_crit": (20, 90),
     "climate.hum_high_warn": (30, 100), "climate.hum_high_crit": (30, 100),
     "climate.alert_delay_minutes": (0, 240),
+    "zoll.tick_seconds": (2, 600), "zoll.x_seconds": (5, 3600), "zoll.unclear_seconds": (10, 3600),
+    "zoll.fps": (1, 10),
     "call.ring_seconds": (10, 120), "call.gpio": (2, 27), "call.hold_seconds": (1, 10),
 }
 TEMP_DEFAULT_PASSWORD = "pi@1122"   # temporary default for new units; replace with --set-password
@@ -217,6 +227,39 @@ STATUS = {
     "BEEPING": ("critical", "AED beeping", "Repeated warning beeps heard."),
     "CAMERA_ERROR": ("critical", "Camera error", "No new pictures from the camera."),
 }
+# AED models the monitor can read. The status codes stay the same for every model (Central, alerts and history
+# understand them); a ZOLL cabinet shows its own titles and help texts.
+PROFILES = ("defibtech_lifeline", "zoll_aed_plus")
+STATUS_ZOLL = {
+    "STARTING": ("info", "Starting", "Reading the ZOLL status window."),
+    "NO_ROI": ("warning", "Camera not taught",
+               "Teach the camera the ZOLL status window on the Pi: zolltrain.py find, collect, fit "
+               "(docs/zoll-camera-training.md). The monitor picks the new rule up by itself."),
+    "READY": ("ok", "Ready", "Green tick in the status window: the AED passed its last self-test and is ready for use."),
+    "ATTENTION": ("critical", "AED not ready (red X)",
+                  "Red X in the status window: a self-test failed, the batteries are low or flat, or the pads are not "
+                  "plugged in. Check the pad cable, then hold On/Off for 5 s for a self-test. If it fails, replace all "
+                  "10 batteries (press Battery Reset only with new cells). If the X stays, take the AED out of service "
+                  "and call ZOLL."),
+    "UNCLEAR": ("warning", "Status window not readable",
+                "The camera cannot read the status window: covered, too dark, the AED moved or taken away. Check the "
+                "cabinet. If the light there has changed, teach the camera again (zolltrain.py collect, then fit)."),
+    "BEEPING": ("critical", "AED beeping",
+                "Beeping heard. A ZOLL AED Plus beeps once a minute when its batteries are low: replace all 10."),
+}
+
+
+def is_zoll(cfg):
+    return (cfg.get("aed") or {}).get("profile") == "zoll_aed_plus"
+
+
+def status_info(cfg, code):
+    """(level, title, help text) of a status code, in the words of the AED model in this cabinet."""
+    if is_zoll(cfg) and code in STATUS_ZOLL:
+        return STATUS_ZOLL[code]
+    return STATUS[code]
+
+
 LEVEL_RANK = {"ok": 0, "info": 1, "warning": 2, "critical": 3}
 QUICK_STATUS = {"STARTING", "FINDING", "NO_ROI"}
 
@@ -607,7 +650,7 @@ class Alerter:
             self.send(status, detail, None, "DAILY CHECK")
 
     def send(self, status, detail, snapshot, kind):
-        level, title, _ = STATUS[status]
+        level, title, _ = status_info(self.m.cfg, status)
         self.queue(kind, level, title, detail, snapshot, status)
 
     def notice(self, key, level, title, detail, cooldown=6 * 3600):
@@ -1279,7 +1322,12 @@ class Monitor:
         self.minute_mark = int(time.time() // 60)
         self.purge_day = None
         self.last_health = self.last_ping = -1e9
-        self.store.event("info", "STARTING", "Monitor started (v%s%s)" % (VERSION, ", demo" if demo else ""))
+        self.zoll_dir = os.path.join(data_dir, "zoll")          # box.json and model.json from zolltrain.py
+        self.zoll = {"box": None, "model": None, "cam": dict(zollwindow.DEFAULT_CAMERA), "problem": "",
+                     "stamp": None, "checked": -1e9, "last": 0.0, "read": None, "label": None, "since": 0.0}
+        self._zoll_reload(force=True)
+        self.store.event("info", "STARTING", "Monitor started (v%s%s%s)" % (
+            VERSION, ", demo" if demo else "", ", ZOLL AED Plus" if is_zoll(self.cfg) else ""))
 
     # ---- config ----
     def load_config(self):
@@ -1300,6 +1348,8 @@ class Monitor:
             cfg["camera"] = copy.deepcopy(DEFAULT_CONFIG["camera"])
             cfg["camera"]["flip"] = deep_merge(DEFAULT_CONFIG, data)["camera"]["flip"]
             cfg["detection"] = copy.deepcopy(DEFAULT_CONFIG["detection"])
+        if cfg["aed"].get("profile") not in PROFILES:
+            cfg["aed"]["profile"] = DEFAULT_CONFIG["aed"]["profile"]
         return cfg
 
     def save_config(self):
@@ -1320,9 +1370,14 @@ class Monitor:
             new = deep_merge(old, unmask(incoming, old))
             new["detection"]["roi"] = old["detection"]["roi"]   # box only via /api/roi
             new["camera"]["crop"] = old["camera"]["crop"]       # zoom only via /api/zoom
+            if new["aed"].get("profile") not in PROFILES:
+                new["aed"]["profile"] = old["aed"]["profile"]
             self.cfg = new
             self.save_config()
-        if new["camera"] != old["camera"]:
+        if new["aed"] != old["aed"]:
+            self.store.event("info", "CONFIG", "AED type changed to %s" % new["aed"]["profile"])
+            self._zoll_reload(force=True)
+        if new["camera"] != old["camera"] or new["aed"] != old["aed"] or new["zoll"]["fps"] != old["zoll"]["fps"]:
             self.cam_restart.set()
             with self.lock:
                 self._reset_detection()
@@ -1689,7 +1744,10 @@ class Monitor:
                                 "The door has been open since %s." % time.strftime("%H:%M", time.localtime(self.door["since_wall"])))
 
     def _camera_cmd(self):
-        c = self.cfg["camera"]
+        c = dict(self.cfg["camera"])
+        if is_zoll(self.cfg):            # the same picture the rule was learned from (zolltrain.py), a few frames a second
+            z = self.zoll["cam"]
+            c.update(width=int(z["width"]), height=int(z["height"]), ev=z["ev"], fps=self.cfg["zoll"]["fps"], format="yuv")
         w, h = c["width"] - c["width"] % 64, c["height"] - c["height"] % 16   # no row padding
         cmd = ["rpicam-vid", "-t", "0", "-n", "--width", str(w), "--height", str(h),
                "--framerate", str(c["fps"]), "--ev", str(c["ev"]), "-o", "-"]
@@ -1721,7 +1779,7 @@ class Monitor:
                     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                             bufsize=1 << 20)
                     self.children["camera"] = proc
-                    source = (yuv_frames(proc.stdout, w, h, stop) if self.cfg["camera"]["format"] == "yuv"
+                    source = (yuv_frames(proc.stdout, w, h, stop) if "yuv420" in cmd
                               else mjpeg_frames(proc.stdout, stop))
                 n, t0 = 0, mono()
                 for f in source:
@@ -1822,6 +1880,9 @@ class Monitor:
             d = copy.deepcopy(self.cfg["detection"])
             finding = self.find_until > 0
         self.frame_count += 1
+        if is_zoll(self.cfg):
+            self._zoll_analyze(f)
+            return
         if finding:
             self._find_step(f, d)
             if self.find_manual:
@@ -1926,6 +1987,79 @@ class Monitor:
             elif t - self.run_last > 0.5:
                 self.run_colour, self.run_start = None, None
 
+    def target_fps(self):
+        return self.cfg["zoll"]["fps"] if is_zoll(self.cfg) else self.cfg["camera"]["fps"]
+
+    # ---- ZOLL AED Plus: read the status window (green tick / red X) about once a second ----
+    def _zoll_reload(self, force=False):
+        """Load box.json and model.json from data/zoll (again when zolltrain.py has written new ones)."""
+        now = mono()
+        if not force and now - self.zoll["checked"] < 30:
+            return
+        self.zoll["checked"] = now
+        st = zollwindow.stamp(self.zoll_dir)
+        if not force and st == self.zoll["stamp"]:
+            return
+        box, model, cam, problem = zollwindow.load(self.zoll_dir)
+        cam_changed = cam != self.zoll["cam"]
+        with self.lock:
+            self.zoll.update(stamp=st, box=box, model=model, cam=cam, problem=problem, read=None, label=None, since=0.0)
+        if is_zoll(self.cfg):
+            if model:
+                log.info("ZOLL rule loaded: box %s, learned from %s", box, model.get("counts"))
+                if not force:
+                    self.store.event("info", "CONFIG", "New ZOLL camera rule loaded (learned from %s)" % ", ".join(
+                        "%s %s" % kv for kv in (model.get("counts") or {}).items()))
+            else:
+                log.warning("ZOLL profile: %s", problem)
+            if cam_changed and not force:
+                self.cam_restart.set()
+
+    def _zoll_analyze(self, f):
+        z = self.zoll
+        if f.t - z["last"] < 0.9 or not z["model"]:
+            return
+        z["last"] = f.t
+        try:
+            img = zollwindow.crop_yuv(f.y, f.u, f.v, f.w, f.h, z["box"])
+            feats = zollwindow.features(img)
+            label, conf = zollwindow.classify(z["model"], feats)
+        except Exception:
+            log.exception("ZOLL window reading")
+            return
+        with self.lock:
+            z["read"] = {"label": label, "conf": conf, "t": f.t, **feats}
+            if label != z["label"]:
+                z["label"], z["since"] = label, f.t
+            self.light = {"kind": label, "lit": 0, "red": feats["red"], "green": feats["green"],
+                          "bright": round(feats["bright"] * 255)}
+
+    def _evaluate_zoll(self, now):
+        z, c = self.zoll, self.cfg["zoll"]
+        if not z["model"]:
+            return "NO_ROI", z["problem"] or STATUS_ZOLL["NO_ROI"][2]
+        r = z["read"]
+        if not r or now - r["t"] > 15:
+            return "STARTING", "Reading the status window..."
+        held = now - z["since"]
+        lab = z["label"]
+        beeps = self.beeps_in(now) if self.cfg["audio"]["enabled"] else 0
+        if lab == "x" and held >= c["x_seconds"]:
+            return "ATTENTION", "Red X in the status window for %s.%s" % (
+                fmt_dur(held), " %d beeps heard: probably low batteries." % beeps if beeps else "")
+        if beeps >= self.cfg["audio"]["beeps_for_alert"]:
+            return "BEEPING", "%d beeps in the last 2 minutes." % beeps
+        if lab == "tick" and held >= c["tick_seconds"]:
+            return "READY", "Green tick in the status window (read with confidence %.2f)." % r["conf"]
+        if lab in ("blank", "unclear") and held >= c["unclear_seconds"]:
+            why = ("The window looks covered or empty" if lab == "blank" else
+                   "The picture of the window matches nothing the camera was taught")
+            return "UNCLEAR", "%s for %s (green %.0f %%, red %.0f %%, brightness %.0f %%)." % (
+                why, fmt_dur(held), r["green"] * 100, r["red"] * 100, r["bright"] * 100)
+        if self.status in ("STARTING", "NO_ROI", "CAMERA_ERROR", "FINDING"):
+            return "STARTING", "Reading the status window: %s for %s so far..." % (lab, fmt_dur(held))
+        return self.status, self.detail       # a new reading has not held long enough yet: keep the status
+
     # ---- camera view watch: covered, moved, too dark ----
     def _view_check(self, f):
         th = Image.frombytes("L", (f.w, f.h), f.y).resize((32, 24)).tobytes()
@@ -1957,6 +2091,8 @@ class Monitor:
     GW, GH = 128, 96
 
     def start_find(self, manual=True, seconds=None):
+        if is_zoll(self.cfg):            # no flash to find: the ZOLL box comes from zolltrain.py find
+            return False
         with self.lock:
             if self.find_until:
                 return False
@@ -2474,6 +2610,8 @@ class Monitor:
                     return "STARTING", "Waiting for the camera..."
                 return "CAMERA_ERROR", "Camera has not delivered any picture yet."
             return "CAMERA_ERROR", "No new picture from the camera for %s." % fmt_dur(now - self.frame_t)
+        if is_zoll(self.cfg):
+            return self._evaluate_zoll(now)
         if not d["roi"]:
             return "NO_ROI", self.find_result or STATUS["NO_ROI"][2]
         fl = self.flash_summary(now, ft)
@@ -2595,6 +2733,8 @@ class Monitor:
         if now - self.last_health >= 60:
             self.last_health = now
             self._health_check()
+        if is_zoll(self.cfg):
+            self._zoll_reload()
         self._door_check(now)
         if now - getattr(self, "last_chirp", -1e9) >= 60:
             self.last_chirp = now
@@ -2655,10 +2795,10 @@ class Monitor:
             log.warning("ping failed: %s", self.alerter._clean(str(e)))
 
     def _on_change(self, old, new, detail):
-        level = STATUS[new][0]
+        level, title = status_info(self.cfg, new)[:2]
         snap = self.save_snapshot(new, prefer_flash=True) if level != "info" else ""
         log.info("status %s -> %s: %s", old, new, detail)
-        self.store.event(level, new, "%s. %s" % (STATUS[new][1], detail),
+        self.store.event(level, new, "%s. %s" % (title, detail),
                          os.path.basename(snap) if snap else "")
         self.alerter.on_change(old, new, detail, snap)
 
@@ -2726,7 +2866,7 @@ class Monitor:
         elif free is not None and free > 400:
             self.clear_notice("disk")
         # more than 10% of frames skipped = short flashes can be missed
-        fps = self.cfg["camera"]["fps"]
+        fps = self.target_fps()
         if s["dropped"] > 0.1 * fps * 60:
             self.set_notice("slow", "warning", "Pi too slow for this frame rate",
                             "%d frames skipped in the last minute. Lower 'Frames per second' "
@@ -2786,7 +2926,7 @@ class Monitor:
                     i = 119 - int(age * 2)
                     if rank.index(k) > rank.index(live[i]):
                         live[i] = k
-            level, title, helptext = STATUS[self.status]
+            level, title, helptext = status_info(self.cfg, self.status)
             fl = self.flash_summary(now, 60)
             last = self.flashes[-1] if self.flashes else None
             st = {
@@ -2795,7 +2935,7 @@ class Monitor:
                 "title": title, "help": helptext, "detail": self.detail,
                 "since": self.status_since_wall, "for": round(now - self.status_since),
                 "pending": None if self.cand == self.status else {
-                    "status": self.cand, "title": STATUS[self.cand][1],
+                    "status": self.cand, "title": status_info(self.cfg, self.cand)[1],
                     "for": round(now - self.cand_since)},
                 "period": self.period_of(fl["G"] or fl["R"] or fl["U"]),
                 "flashes_min": {"G": len(fl["G"]), "R": len(fl["R"]), "U": len(fl["U"])},
@@ -2821,8 +2961,14 @@ class Monitor:
                            "results": list(self.alerter.results)[:20]},
                 "notices": [dict(v, key=k) for k, v in self.notices.items()],
                 "system": self.system,
-                "target_fps": self.cfg["camera"]["fps"],
+                "target_fps": self.target_fps(),
                 "live": "".join(live),
+                "profile": self.cfg["aed"]["profile"],
+                "zoll": None if not is_zoll(self.cfg) else {
+                    "taught": bool(self.zoll["model"]), "problem": self.zoll["problem"], "box": self.zoll["box"],
+                    "read": self.zoll["read"], "label": self.zoll["label"],
+                    "held": round(now - self.zoll["since"]) if self.zoll["label"] else None,
+                    "learned_from": (self.zoll["model"] or {}).get("counts")},
             }
         if not st["alerts"]["channels"]:
             st["notices"].append({"key": "noalert", "level": "warning", "title": "No alerts set up",
@@ -2854,7 +3000,7 @@ class Monitor:
         st["sys"] = self.probe.quick(self.children)
         st["dashboard"] = self.web_ctl.info() if self.web_ctl else None
         c, hist = self.cfg["camera"], list(self.fps_hist)
-        st["camera"] = {"fps": self.fps, "target_fps": c["fps"], "width": self.cam_size[0],
+        st["camera"] = {"fps": self.fps, "target_fps": self.target_fps(), "width": self.cam_size[0],
                         "height": self.cam_size[1], "format": c["format"], "analysed": self.frame_count,
                         "dropped": self.dropped, "starts": self.cam_starts, "started": self.cam_started_wall or None,
                         "fps_min": min(hist) if hist else None,
@@ -3385,7 +3531,9 @@ def make_handler(mon):
                 self._json({"ok": True, "roi": mon.cfg["detection"]["roi"]})
             elif p == "/api/find":
                 started = mon.start_find(manual=True)
-                self._json({"ok": started, "error": "" if started else "Already searching."})
+                self._json({"ok": started, "error": "" if started else (
+                    "A ZOLL has no flashing light to find. On the Pi run: python3 zolltrain.py find"
+                    if is_zoll(mon.cfg) else "Already searching.")})
             elif p in ("/api/update/check", "/api/update/apply", "/api/update/undo"):
                 try:
                     if p.endswith("check"):

@@ -38,6 +38,8 @@ try:
 except ImportError:
     sys.exit("Pillow is needed: sudo apt install -y python3-pil")
 
+from zollwindow import LABELS, RULE_FEATURES as FEATURES, box_pixels, classify, features, masks   # the same rule as the monitor
+
 VERSION = "1.0.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "aedmon_config.json")
@@ -45,8 +47,6 @@ ROOT = os.path.join(HERE, "data", "zoll")
 BOX = os.path.join(ROOT, "box.json")
 TRAIN = os.path.join(ROOT, "train")
 MODEL = os.path.join(ROOT, "model.json")
-LABELS = ("tick", "x", "blank")          # blank: the window shows neither (dark, covered, AED away)
-FEATURES = ("green", "red", "green_minus_red", "bright", "sat")
 
 
 def load_json(path, default=None):
@@ -66,44 +66,12 @@ def save_json(path, data):
 
 
 # --------------------------------------------------------------------------
-# What the rule looks at: colour shares of the close-up (PIL HSV: hue, saturation, value 0..255)
-# --------------------------------------------------------------------------
-def masks(img):
-    hsv = np.asarray(img.convert("RGB").convert("HSV")).astype(np.int16)
-    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    vivid = (s >= 77) & (v >= 50)                         # saturation >= 0.3 and not too dark
-    green = vivid & (h >= 53) & (h <= 120)                # 75 to 170 degrees
-    red = vivid & ((h <= 14) | (h >= 234))                # below 20 or above 330 degrees
-    return green, red, s, v
-
-
-def features(img):
-    """Numbers that describe one close-up of the window."""
-    green, red, s, v = masks(img)
-    g, r = float(green.mean()), float(red.mean())
-    return {"green": round(g, 4), "red": round(r, 4), "green_minus_red": round(g - r, 4),
-            "bright": round(float(v.mean()) / 255, 4), "sat": round(float(s.mean()) / 255, 4)}
-
-
-def classify(model, f):
-    """(label, confidence 0..1). 'unclear' when the close-up is far from everything learned, or between two labels."""
-    vec = [(f[k] - model["mean"][k]) / model["std"][k] for k in FEATURES]
-    dist = sorted((math.dist(vec, c), lab) for lab, c in model["centroids"].items())
-    best_d, best = dist[0]
-    second = dist[1][0] if len(dist) > 1 else best_d * 3 + 1
-    conf = 1 - best_d / (best_d + second) if best_d + second else 1.0
-    if best_d > model["max_dist"][best] * 1.5 or conf < model["min_conf"]:
-        return "unclear", round(conf, 2)
-    return best, round(conf, 2)
-
-
-# --------------------------------------------------------------------------
 # Camera: a few frames a second from rpicam-vid (YUV420), with the monitor's flip and zoom settings
 # --------------------------------------------------------------------------
 class Camera:
     def __init__(self, width=1280, height=960, fps=4, ev=0.0):
         cfg = (load_json(CONFIG, {}) or {}).get("camera", {})
-        self.w, self.h = width - width % 64, height - height % 16
+        self.w, self.h, self.ev = width - width % 64, height - height % 16, ev
         cmd = ["rpicam-vid", "-t", "0", "-n", "--width", str(self.w), "--height", str(self.h),
                "--framerate", str(fps), "--ev", str(ev), "--codec", "yuv420", "-o", "-"]
         if cfg.get("flip", True):
@@ -133,12 +101,6 @@ class Camera:
     def close(self):
         self.proc.kill()
         self.proc.wait()
-
-
-def box_pixels(box, size):
-    w, h = size
-    x0, y0 = int(box[0] * w), int(box[1] * h)
-    return (x0, y0, max(x0 + 2, int((box[0] + box[2]) * w)), max(y0 + 2, int((box[1] + box[3]) * h)))
 
 
 def need_box():
@@ -217,7 +179,7 @@ def cmd_find(a, cam):
     preview.save(os.path.join(ROOT, "find_preview.jpg"), quality=90)
     close = img.crop(px)
     close.resize((close.width * 4, close.height * 4), Image.NEAREST).save(os.path.join(ROOT, "find_box.png"))
-    save_json(BOX, {"box": box, "how": how, "camera": {"width": cam.w, "height": cam.h}, "time": time.strftime("%Y-%m-%d %H:%M:%S")})
+    save_json(BOX, {"box": box, "how": how, "camera": {"width": cam.w, "height": cam.h, "ev": cam.ev}, "time": time.strftime("%Y-%m-%d %H:%M:%S")})
     f = features(close)
     print("Box saved: x %.3f  y %.3f  w %.3f  h %.3f  (%s)" % (box[0], box[1], box[2], box[3], how))
     print("In pixels: %d,%d to %d,%d of %dx%d. Inside it now: green %.0f %%, red %.0f %%, brightness %.0f %%"
@@ -291,7 +253,7 @@ def load_set():
 def train(rows, min_conf=0.6):
     labs = sorted({r[0] for r in rows})
     mean = {k: float(np.mean([r[2][k] for r in rows])) for k in FEATURES}
-    std = {k: max(float(np.std([r[2][k] for r in rows])), 0.01) for k in FEATURES}
+    std = {k: max(float(np.std([r[2][k] for r in rows])), 0.002) for k in FEATURES}
     model = {"version": VERSION, "features": list(FEATURES), "mean": mean, "std": std, "centroids": {}, "max_dist": {},
              "min_conf": min_conf, "counts": {}}
     for lab in labs:

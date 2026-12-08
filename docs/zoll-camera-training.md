@@ -49,6 +49,25 @@ python3 zolltrain.py --stop-monitor live --minutes 10
 ```
 It prints once a second: what it reads (tick, x, blank or unclear), the confidence and the colour numbers. While it runs, switch the lights, open the door, take the batteries out and put them back. Every change of answer is marked `<- changed`.
 
+## 5. Switch the monitor to the ZOLL
+When `fit` shows no DANGER and `live` reads the window right, let the monitor watch the ZOLL:
+
+- Dashboard, **Settings > Cabinet > AED type**: choose `zoll_aed_plus`, save. Or in `aedmon_config.json`: `"aed": {"profile": "zoll_aed_plus"}` and `sudo systemctl restart aed-monitor`.
+- The monitor then uses the box and rule from `data/zoll/`, with the same picture settings the rule was learned with (size and exposure from `box.json`, 2 pictures a second). It reads the window about once a second.
+- Status shown and alerted:
+
+| The camera reads | for at least | Status | Alert |
+|---|---|---|---|
+| green tick | 10 s (`zoll.tick_seconds`) | **Ready** | recovery message if it was not ready |
+| red X | 60 s (`zoll.x_seconds`); the X shows ~5 s at every power-on, so a short X is ignored | **AED not ready (red X)** | yes, critical |
+| beeps (microphone on) | 2 in 2 minutes | **AED beeping** | yes, critical |
+| blank or unclear | 120 s (`zoll.unclear_seconds`) | **Status window not readable** | warning |
+| no rule taught yet | | **Camera not taught** | warning |
+
+Then the usual confirm time (Settings > Detection > Confirm time, 20 s) applies before the status changes. The hold times are under **Settings > Detection > ZOLL AED Plus**. After teaching again (`collect`, `fit`) the monitor loads the new rule by itself within a minute; no restart needed. Switch back with AED type `defibtech_lifeline`: the Defibtech detection is unchanged.
+
+Not done yet: Central shows the same status codes with its Defibtech titles (for example "Flash colour unclear" for an unreadable window), the dashboard's status guide still describes the Defibtech light, the AED type cannot be set from Central, and the beep detector is still tuned for the Defibtech chirp (the ZOLL low-battery beep must be recorded first).
+
 ## Send me
 The output of `fit`, a few lines of `live`, and `find_preview.jpg`. If something is read wrong, also the close-ups it named. With those I can build the ZOLL detector into the monitor.
 
