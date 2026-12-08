@@ -65,11 +65,11 @@ def find_bursts(events, chirps, burst_seconds):
     ev = [e for e in events if e["dur"] <= MAX_CHIRP_S and e["loud"] >= STRONG_X]
     out, i = [], 0
     while i < len(ev):
-        t0, f0 = ev[i]["t"], ev[i]["f_peak"]
+        t0, f0 = ev[i]["t"], ev[i]["f_first"]
         j = i
         while j < len(ev) and ev[j]["t"] <= t0 + window:
             j += 1
-        group = [e for e in ev[i:j] if abs(e["f_peak"] - f0) <= PITCH_TOL]
+        group = [e for e in ev[i:j] if abs(e["f_first"] - f0) <= PITCH_TOL]
         if group:
             top = max(e["loud"] for e in group)
             group = [e for e in group if e["loud"] >= BURST_KEEP * top]
@@ -89,7 +89,9 @@ def gap_fits(gap, interval):
 
 
 def pitch(b):
-    return statistics.median(e["f_peak"] for e in b)
+    """The start pitch of the chirps: steady. (The loudest pitch of a rising chirp is sometimes its start,
+    sometimes its end: on the cabinet 2200 or 3300 Hz, which split one burst in two.)"""
+    return statistics.median(e["f_first"] for e in b)
 
 
 def loudness(b):
@@ -183,7 +185,7 @@ def widen(s, margin):
     return w
 
 
-def tune(path, mem, spans, margin, rate=RATE):
+def tune(path, mem, spans, margin, rate=RATE, current=None):
     """Settings chosen with the monitor's own detector (beepsim, an exact copy of it): first it listens to
     the recording with very loose settings and measures every AED chirp as the monitor sees it; then the
     settings are put between the weakest chirp and the strongest other sound, checked on the whole recording,
@@ -196,7 +198,7 @@ def tune(path, mem, spans, margin, rate=RATE):
     lo = clamp(min(pct(ff, 5), pct(fp, 5)) - 500, 200, 3600)
     hi = clamp(max(pct(fp, 95), pct(up, 50) if up else 0) + 500, lo + 300, beepcal.MONITOR_MAX_HZ)
     loose = {"freq_min": int(lo), "freq_max": int(hi), "snr": 3.0, "loud_x": 1.5, "min_rms": 0, "sweep": 0, "max_len": 1.0}
-    seen = beepsim.simulate(path, loose, rate, keep_all=True)
+    seen = beepsim.simulate(path, loose, rate, keep_all=True)        # pass 1: measure the chirps
     times = [e["t"] for e in mem]
     hit = beepsim.match(seen, times)
     c = [h for h in hit if h is not None]
@@ -205,7 +207,7 @@ def tune(path, mem, spans, margin, rate=RATE):
     cid = {id(h) for h in c}
     inside = lambda t: any(s0 - 5 <= t <= s1 + 5 for s0, s1 in spans)
     others = [e for e in seen if id(e) not in cid and not inside(e["a0"])]
-    cr, cl, cm, cd = [h["ratio"] for h in c], [h["loud"] for h in c], [h["rms"] for h in c], [h["dur"] for h in c]
+    cr, cl, cm = [h["ratio"] for h in c], [h["loud"] for h in c], [h["rms"] for h in c]
     snr_c = 0.5 * min(cr)                              # every chirp passes with room to spare
     jr = [e["ratio"] for e in others if e["loud"] >= 1.5]
     snr_j = 1.5 * pct(jr, 99.5) if jr else 3.0         # (nearly) no other sound passes
@@ -213,6 +215,7 @@ def tune(path, mem, spans, margin, rate=RATE):
     mid = statistics.median(h["freq"] for h in c)     # the first slice of a chirp can be mostly noise:
     pk = [h["freq"] for h in c] + [h["f0"] for h in c if abs(h["f0"] - mid) <= 600]   # skip far-off pitches
     top = [h["f1"] for h in c if h["freq"] < h["f1"] <= mid + 1500]
+    dur = [e["dur"] for e in mem]
     s = {"freq_min": int(clamp(round((min(pk) - 300) / 50.0) * 50, 200, 3800)),
          "freq_max": int(clamp(round((max(max(pk), pct(top, 50) if top else 0) + 300) / 50.0) * 50, 400,
                                beepcal.MONITOR_MAX_HZ)),
@@ -220,38 +223,33 @@ def tune(path, mem, spans, margin, rate=RATE):
          "loud_x": round(clamp(0.5 * min(cl), 1.5, 20), 1),
          "min_rms": int(clamp(0.5 * min(cm), 0, 5000)),
          "sweep": 0,
-         "max_len": round(clamp(1.3 * pct(cd, 90), 0.25, 1.0), 2)}
+         "max_len": round(clamp(2.5 * max(dur), 0.3, 1.0), 2)}
     s["freq_max"] = max(s["freq_max"], s["freq_min"] + 200)
-    rises = [h["rise"] for h in c]
     if all(h["rise"] >= 300 and not beepsim.isnan(h["corr"]) and h["corr"] >= 0.6 for h in c):
-        s["sweep"] = int(round(clamp(0.5 * min(rises), 200, 1500) / 50.0) * 50)   # every chirp rises: require it
+        s["sweep"] = int(round(clamp(0.5 * min(h["rise"] for h in c), 200, 1500) / 50.0) * 50)
     s = widen(s, margin)
-    for step in range(6):                              # check; loosen until every hearable chirp is caught
-        got = beepsim.simulate(path, s, rate)
-        caught = sum(1 for h in beepsim.match(got, [h["a0"] for h in c]) if h is not None)
-        false = [g for g in got if not inside(g["a0"])]
-        if caught == len(c) or step == 5:
+    s["max_len"] = min(1.0, s["max_len"])
+    ladder = [s]                                       # from strict to loose: the first that catches all wins
+    for _ in range(5):
+        p_ = ladder[-1]
+        ladder.append(dict(p_, snr=round(max(3.0, p_["snr"] * 0.6), 1), loud_x=round(max(1.5, p_["loud_x"] * 0.75), 1),
+                           min_rms=int(p_["min_rms"] * 0.7), sweep=0, max_len=round(min(1.0, p_["max_len"] * 1.25), 2),
+                           freq_min=max(200, p_["freq_min"] - 100), freq_max=min(beepcal.MONITOR_MAX_HZ, p_["freq_max"] + 100)))
+    extra = [dict(current)] if current else []
+    results = beepsim.simulate_many(path, ladder + extra, rate)        # pass 2: check them all at once
+    want = [h["a0"] for h in c]
+    for s, got in zip(ladder, results):
+        caught = sum(1 for h in beepsim.match(got, want) if h is not None)
+        if caught == len(c):
             break
-        s = dict(s, snr=round(max(3.0, s["snr"] * 0.6), 1), loud_x=round(max(1.5, s["loud_x"] * 0.75), 1),
-                 min_rms=int(s["min_rms"] * 0.7), sweep=0, max_len=round(min(1.0, s["max_len"] * 1.25), 2),
-                 freq_min=max(200, s["freq_min"] - 100), freq_max=min(beepcal.MONITOR_MAX_HZ, s["freq_max"] + 100))
-    per_burst = []
-    for s0, s1 in spans:
-        per_burst.append(sum(1 for g in got if s0 - 1 <= g["a0"] <= s1 + 1))
-    return s, {"caught": caught, "hearable": len(c), "learned": len(times), "false": len(false),
-               "per_burst": per_burst}
-
-
-def before_check(path, current, spans, rate=RATE):
-    """How the current settings do on the same recording (to show the difference)."""
-    import beepsim
-    try:
-        a = dict(current)
-        got = beepsim.simulate(path, a, rate)
-    except Exception:
-        return None
-    inside = lambda t: any(s0 - 1 <= t <= s1 + 1 for s0, s1 in spans)
-    return {"caught": sum(1 for g in got if inside(g["a0"])), "false": sum(1 for g in got if not inside(g["a0"]))}
+    false = [g for g in got if not inside(g["a0"])]
+    per_burst = [sum(1 for g in got if s0 - 1 <= g["a0"] <= s1 + 1) for s0, s1 in spans]
+    check = {"caught": caught, "hearable": len(c), "learned": len(times), "false": len(false), "per_burst": per_burst}
+    if extra:
+        old = results[-1]
+        tight = lambda t: any(s0 - 1 <= t <= s1 + 1 for s0, s1 in spans)
+        check["before"] = {"caught": sum(1 for g in old if tight(g["a0"])), "false": sum(1 for g in old if not tight(g["a0"]))}
+    return s, check
 
 
 def learn(floor, events, total, chirps=6, burst_seconds=60, interval_minutes=30, margin=0.1, path=None,
@@ -276,7 +274,7 @@ def learn(floor, events, total, chirps=6, burst_seconds=60, interval_minutes=30,
     res["burst_times"] = [clk(t) for t in starts]
     why, check = [], None
     if path:
-        s, check = tune(path, mem, spans, margin, rate)
+        s, check = tune(path, mem, spans, margin, rate, current)
         if s is None:
             why.append(check)
             s, check = widen(propose(mem), margin), None
@@ -318,11 +316,10 @@ def learn(floor, events, total, chirps=6, burst_seconds=60, interval_minutes=30,
     if check:
         test = " Monitor check on this recording: catches %d of %d chirps, %d false beeps" % (
             check["caught"], check["hearable"], check["false"])
-        if current and path:
-            bc = before_check(path, current, spans, rate)
-            if bc:
-                res["before"] = bc
-                test += " (old settings: %d chirps, %d false)" % (bc["caught"], bc["false"])
+        bc = check.get("before")
+        if bc:
+            res["before"] = bc
+            test += " (old settings: %d chirps, %d false)" % (bc["caught"], bc["false"])
         test += "."
     res["message"] = "Heard %s.%s %s: %s." % (what, test, "Settings" if res["apply"] else "Not applied (" + "; ".join(why) + "). Proposed",
                                              sets)
