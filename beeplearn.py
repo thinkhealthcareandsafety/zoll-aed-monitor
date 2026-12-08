@@ -39,6 +39,8 @@ RATE = 8000
 FALSE_PER_HOUR_OK = 4.0  # more false beeps than this per hour: do not apply by itself
 BURST_KEEP = 0.4        # in a burst, keep sounds at least this share as loud as its loudest chirp
 STRONG_X = 3.0          # a chirp is at least this many times louder than the background (faint hiss is 2x)
+TONE_MIN = 50           # a chirp is a clean tone: on the cabinet the AED's chirps had a strength of 3000-157000,
+                        # every other sound in 1:50 h stayed under 100 (mostly 5-40)
 
 
 def regular(times):
@@ -62,14 +64,14 @@ def find_bursts(events, chirps, burst_seconds):
     would pull the settings down). Half the chirps are enough: some are always missed or quieter."""
     need = max(2 if chirps <= 2 else 3, int(math.ceil(0.5 * chirps)))
     window = burst_seconds * 1.5 + 1.0
-    ev = [e for e in events if e["dur"] <= MAX_CHIRP_S and e["loud"] >= STRONG_X]
+    ev = [e for e in events if e["dur"] <= MAX_CHIRP_S and e["loud"] >= STRONG_X and e["ratio"] >= TONE_MIN]
     out, i = [], 0
     while i < len(ev):
-        t0, f0 = ev[i]["t"], ev[i]["f_first"]
+        t0, f0 = ev[i]["t"], low(ev[i])
         j = i
         while j < len(ev) and ev[j]["t"] <= t0 + window:
             j += 1
-        group = [e for e in ev[i:j] if abs(e["f_first"] - f0) <= PITCH_TOL]
+        group = [e for e in ev[i:j] if abs(low(e) - f0) <= 2 * PITCH_TOL]
         if group:
             top = max(e["loud"] for e in group)
             group = [e for e in group if e["loud"] >= BURST_KEEP * top]
@@ -88,10 +90,15 @@ def gap_fits(gap, interval):
     return k >= 1 and abs(gap - k * interval) <= 0.2 * interval
 
 
+def low(e):
+    """The lower end of a chirp: its start, or its loudest pitch when the start was missed."""
+    return min(e["f_first"], e["f_peak"])
+
+
 def pitch(b):
     """The start pitch of the chirps: steady. (The loudest pitch of a rising chirp is sometimes its start,
     sometimes its end: on the cabinet 2200 or 3300 Hz, which split one burst in two.)"""
-    return statistics.median(e["f_first"] for e in b)
+    return statistics.median(low(e) for e in b)
 
 
 def loudness(b):
@@ -131,7 +138,7 @@ def choose(bursts, interval):
     for b in sorted(bursts, key=lambda x: -loudness(x)):
         if id(b) in seen:
             continue
-        g = [c for c in bursts if id(c) not in seen and abs(pitch(c) - pitch(b)) <= PITCH_TOL * 0.75]
+        g = [c for c in bursts if id(c) not in seen and abs(pitch(c) - pitch(b)) <= 1.5 * PITCH_TOL]
         seen.update(id(c) for c in g)
         groups.append(sorted(g, key=lambda x: x[0]["t"]))
     scored = []
@@ -197,7 +204,10 @@ def tune(path, mem, spans, margin, rate=RATE, current=None):
     up = [e["f_last"] for e in mem if e["f_last"] > e["f_first"]]
     lo = clamp(min(pct(ff, 5), pct(fp, 5)) - 500, 200, 3600)
     hi = clamp(max(pct(fp, 95), pct(up, 50) if up else 0) + 500, lo + 300, beepcal.MONITOR_MAX_HZ)
-    loose = {"freq_min": int(lo), "freq_max": int(hi), "snr": 3.0, "loud_x": 1.5, "min_rms": 0, "sweep": 0, "max_len": 1.0}
+    # measuring settings: loose enough for every chirp (all far above TONE_MIN), strict enough that no
+    # background sound joins a chirp (very loose settings made 1.4 s "chirps" out of chirp + noise)
+    loose = {"freq_min": int(lo), "freq_max": int(hi), "snr": float(TONE_MIN) * 0.6, "loud_x": STRONG_X, "min_rms": 0,
+             "sweep": 0, "max_len": 1.0}
     seen = beepsim.simulate(path, loose, rate, keep_all=True)        # pass 1: measure the chirps
     times = [e["t"] for e in mem]
     hit = beepsim.match(seen, times)
@@ -212,41 +222,61 @@ def tune(path, mem, spans, margin, rate=RATE, current=None):
     jr = [e["ratio"] for e in others if e["loud"] >= 1.5]
     snr_j = 1.5 * pct(jr, 99.5) if jr else 3.0         # (nearly) no other sound passes
     snr = (snr_c * snr_j) ** 0.5 if snr_c > snr_j else snr_c
-    mid = statistics.median(h["freq"] for h in c)     # the first slice of a chirp can be mostly noise:
-    pk = [h["freq"] for h in c] + [h["f0"] for h in c if abs(h["f0"] - mid) <= 600]   # skip far-off pitches
-    top = [h["f1"] for h in c if h["freq"] < h["f1"] <= mid + 1500]
-    dur = [e["dur"] for e in mem]
-    s = {"freq_min": int(clamp(round((min(pk) - 300) / 50.0) * 50, 200, 3800)),
-         "freq_max": int(clamp(round((max(max(pk), pct(top, 50) if top else 0) + 300) / 50.0) * 50, 400,
+    pk = [h["freq"] for h in c] + [h["f0"] for h in c]   # the whole sweep: from the start to the loudest pitch
+    top = [h["f1"] for h in c if h["f1"] > h["freq"]]
+    dur = [h["dur"] for h in c]
+    s = {"freq_min": int(clamp(round((pct(pk, 3) - 300) / 50.0) * 50, 200, 3800)),
+         "freq_max": int(clamp(round((max(pct(pk, 97), pct(top, 50) if top else 0) + 300) / 50.0) * 50, 400,
                                beepcal.MONITOR_MAX_HZ)),
-         "snr": round(clamp(snr, 3, 200), 1),
+         "snr": round(clamp(snr, 3, 100000), 1),
          "loud_x": round(clamp(0.5 * min(cl), 1.5, 20), 1),
          "min_rms": int(clamp(0.5 * min(cm), 0, 5000)),
          "sweep": 0,
-         "max_len": round(clamp(2.5 * max(dur), 0.3, 1.0), 2)}
+         "max_len": round(clamp(1.5 * max(dur), 0.3, 1.0), 2)}
     s["freq_max"] = max(s["freq_max"], s["freq_min"] + 200)
     if all(h["rise"] >= 300 and not beepsim.isnan(h["corr"]) and h["corr"] >= 0.6 for h in c):
         s["sweep"] = int(round(clamp(0.5 * min(h["rise"] for h in c), 200, 1500) / 50.0) * 50)
     s = widen(s, margin)
     s["max_len"] = min(1.0, s["max_len"])
-    ladder = [s]                                       # from strict to loose: the first that catches all wins
-    for _ in range(5):
-        p_ = ladder[-1]
-        ladder.append(dict(p_, snr=round(max(3.0, p_["snr"] * 0.6), 1), loud_x=round(max(1.5, p_["loud_x"] * 0.75), 1),
-                           min_rms=int(p_["min_rms"] * 0.7), sweep=0, max_len=round(min(1.0, p_["max_len"] * 1.25), 2),
-                           freq_min=max(200, p_["freq_min"] - 100), freq_max=min(beepcal.MONITOR_MAX_HZ, p_["freq_max"] + 100)))
+    # The strength (snr) has a floor AND a ceiling: too high, and the first, quieter slices of a chirp are
+    # learned as background, which then hides the rest of the chirp (seen on the cabinet: 19000 caught none).
+    # So try a range of strengths in one pass and take the middle of those that catch every chirp with the
+    # fewest false beeps. If none catches every chirp, loosen loudness and length too.
+    top_snr = max(s["snr"], 30.0)
+    snrs, v = [], top_snr
+    while v >= 6 and len(snrs) < 14:
+        snrs.append(round(v, 1))
+        v *= 0.6
+    loose_s = dict(s, loud_x=1.5, min_rms=int(s["min_rms"] * 0.5), max_len=min(1.0, round(s["max_len"] * 1.5, 2)),
+                   freq_min=max(200, s["freq_min"] - 200), freq_max=min(beepcal.MONITOR_MAX_HZ, s["freq_max"] + 200))
+    cands = [dict(s, snr=x) for x in snrs]
     extra = [dict(current)] if current else []
-    results = beepsim.simulate_many(path, ladder + extra, rate)        # pass 2: check them all at once
+    results = beepsim.simulate_many(path, cands + extra, rate)         # pass 2: check them all at once
     want = [h["a0"] for h in c]
-    for s, got in zip(ladder, results):
+    if extra:
+        old = results.pop()
+    if max(sum(1 for h in beepsim.match(g, want) if h is not None) for g in results) < len(c):
+        more = [dict(loose_s, snr=x) for x in snrs]                    # pass 3, only if needed: looser
+        cands += more
+        results += beepsim.simulate_many(path, more, rate)
+    scored = []
+    for i, (cand, got) in enumerate(zip(cands, results)):
         caught = sum(1 for h in beepsim.match(got, want) if h is not None)
-        if caught == len(c):
-            break
+        nf = sum(1 for g in got if not inside(g["a0"]))
+        scored.append((caught, nf, i))
+    best_caught = max(x[0] for x in scored)
+    full = [x for x in scored if x[0] == best_caught]
+    fewest = min(x[1] for x in full)
+    good = [x[2] for x in full if x[1] == fewest]
+    strict = [i for i in good if i < len(snrs)] or good          # prefer the stricter loudness settings
+    pick = strict[len(strict) // 2]                                # the middle: room either way
+    s, got, caught = cands[pick], results[pick], best_caught
+    check_range = (min(cands[i]["snr"] for i in strict), max(cands[i]["snr"] for i in strict))
     false = [g for g in got if not inside(g["a0"])]
     per_burst = [sum(1 for g in got if s0 - 1 <= g["a0"] <= s1 + 1) for s0, s1 in spans]
-    check = {"caught": caught, "hearable": len(c), "learned": len(times), "false": len(false), "per_burst": per_burst}
+    check = {"caught": caught, "hearable": len(c), "learned": len(times), "false": len(false), "per_burst": per_burst,
+             "snr_range": check_range}
     if extra:
-        old = results[-1]
         tight = lambda t: any(s0 - 1 <= t <= s1 + 1 for s0, s1 in spans)
         check["before"] = {"caught": sum(1 for g in old if tight(g["a0"])), "false": sum(1 for g in old if not tight(g["a0"]))}
     return s, check
