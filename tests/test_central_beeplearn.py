@@ -39,7 +39,7 @@ def make_sound(path, minutes, interval_min, chirps=6, gap=1.6, seed=1, others=8)
     np.clip(x, -32767, 32767).astype("<i2").tofile(path)
 
 
-def make_like_the_cabinet(path, minutes, interval_min, seed=3):
+def make_like_the_cabinet(path, minutes, interval_min, seed=3, junk_every_min=0):
     """What the cabinet really recorded (2026-12-08): a very quiet microphone (noise rms about 4), 6 chirps
     10 s apart (one burst lasts 50 s), starting near 1900-2200 Hz and rising, some ending in an echo at a lower
     pitch, and many faint hiss blips at every pitch."""
@@ -59,6 +59,10 @@ def make_like_the_cabinet(path, minutes, interval_min, seed=3):
             tone(t, rng.uniform(1900, 2200), 3300, 0.12, 110)
             if k % 2:
                 tone(t + 0.12, 1620, 1620, 0.06, 60)     # echo: the end pitch jumps down
+    if junk_every_min:                                   # a faint sound near 1930 Hz in groups, more often than the AED
+        for b in range(100, total - 70, int(junk_every_min * 60)):
+            for t in sorted(rng.uniform(b, b + 50, 6)):
+                tone(t, 1930, 1930, 0.06, 40)
     for t in rng.uniform(1, total - 1, total // 5):      # hiss blips, about 2x the noise
         tone(t, rng.uniform(800, 3800), 0, 0.05, 12)
     np.clip(x, -32767, 32767).astype("<i2").tofile(path)
@@ -105,6 +109,14 @@ class AnalysisTests(unittest.TestCase):
         self.assertLessEqual(r["false_per_hour"], 1)
         old = run_learn(p, chirps=6, burst_seconds=10, interval_minutes=5)    # the first try: wrong burst length
         self.assertFalse(old["apply"])
+
+    def test_the_aed_wins_over_a_faint_sound_that_repeats_more_often(self):
+        p = os.path.join(self.dir, "junk.raw")                   # second real run: 9 faint bursts every 5 min won
+        make_like_the_cabinet(p, 64, 30, junk_every_min=5)
+        r = run_learn(p, chirps=6, burst_seconds=60, interval_minutes=30)
+        self.assertTrue(r["ok"] and r["apply"], r["message"])
+        self.assertEqual((r["bursts"], r["interval_minutes_heard"], r["missed"]), (3, 30.0, 0))
+        self.assertGreater(r["settings"]["loud_x"], 5)
 
     def test_margin_leaves_room_either_side(self):
         s = {"freq_min": 1800, "freq_max": 3200, "snr": 20.0, "loud_x": 10.0, "sweep": 500, "max_len": 0.3}

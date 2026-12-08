@@ -73,7 +73,17 @@ def by_pitch(bursts):
 
 def gap_fits(gap, interval):
     k = round(gap / interval)
-    return k >= 1 and abs(gap - k * interval) <= 0.3 * interval
+    return k >= 1 and abs(gap - k * interval) <= 0.2 * interval
+
+
+def loudest(bursts):
+    """Keep the bursts at least half as loud as the loudest one: the AED's chirps (about 20x the background
+    on the cabinet) win over faint sounds that repeat more often (2-4x)."""
+    if not bursts:
+        return bursts
+    med = [statistics.median(e["loud"] for e in b) for b in bursts]
+    top = max(med)
+    return [b for b, m in zip(bursts, med) if m >= 0.5 * top]
 
 
 def propose(mem):
@@ -118,7 +128,7 @@ def learn(floor, events, total, chirps=6, burst_seconds=60, interval_minutes=30,
     interval = interval_minutes * 60.0
     res = {"ok": False, "apply": False, "settings": None, "bursts": 0, "events": len(events),
            "noise_rms": round(floor), "listened_minutes": round(total / 60.0, 1)}
-    bursts = by_pitch(find_bursts(events, chirps, burst_seconds))
+    bursts = by_pitch(loudest(find_bursts(events, chirps, burst_seconds)))
     res["bursts"] = len(bursts)
     if not bursts:
         res["message"] = ("No chirp bursts heard in %d min (%d loud sounds). Is the AED in the cabinet, is the "
