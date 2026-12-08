@@ -185,8 +185,9 @@ def simulate_many(path, settings, rate=RATE, keep_all=False):
     for c0 in range(1, nhop, CHUNK):
         c1 = min(nhop, c0 + CHUNK)
         seg = np.asarray(raw[(c0 - 1) * HOP:c1 * HOP], dtype=np.float64)
-        fr = np.lib.stride_tricks.sliding_window_view(seg, N)[::HOP][:c1 - c0]
-        fr = fr - fr.mean(axis=1, keepdims=True)
+        half = seg.reshape(-1, HOP)                    # slice w = half slices w-1 and w (works on 32-bit Pis too)
+        fr = np.hstack((half[:-1], half[1:]))
+        fr -= fr.mean(axis=1, keepdims=True)
         rmsv = np.sqrt((fr * fr).sum(axis=1) / N)
         sp = np.abs(np.fft.rfft(fr * hann, axis=1)[:, :kmax]) ** 2
         for r in runs:
