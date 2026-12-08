@@ -208,7 +208,13 @@ def camera_thread(s):
     crop = c.get("crop") or [0.0, 0.0, 1.0, 1.0]
     if list(crop) != [0.0, 0.0, 1.0, 1.0]:
         cmd += ["--roi", ",".join("%.4f" % float(x) for x in crop)]
-    roi = a.roi or (s.cfg.get("detection") or {}).get("roi")
+    trained = None                       # the box found by  zolltrain.py find  comes before the monitor's box
+    try:
+        with open(os.path.join(ROOT, "box.json")) as f:
+            trained = json.load(f).get("box")
+    except (OSError, ValueError):
+        pass
+    roi = a.roi or trained or (s.cfg.get("detection") or {}).get("roi")
     box = None
     if roi:
         bx0, by0 = int(roi[0] * w) & ~1, int(roi[1] * h) & ~1

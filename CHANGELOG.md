@@ -4,6 +4,7 @@ Newest first. Version numbers match `VERSION` in `aedmon.py` (shown at the botto
 
 ## Unreleased (ZOLL AED Plus)
 - **ZOLL AED Plus groundwork:** research notes from the ZOLL manuals (`docs/zoll-aed-plus.md`: status window with green check or red X, once-a-minute low-battery beep, weekly self-test, dead battery shows the X).
+- **`zolltrain.py`, teach the camera the ZOLL tick:** `find` locates the green tick (and with `--colour red --add` the X) and saves the box (`data/zoll/box.json`, also used by `zollcap.py`); `collect tick|x|blank` saves labelled close-ups; `fit` learns the colour rule and tests it on close-ups it did not learn from (reports any non-tick read as tick); `live` reads the window once a second. Guide: `docs/zoll-camera-training.md`.
 - **`zollcap.py`, ZOLL data capture:** a separate recorder (the Defibtech monitor is unchanged) for camera (brightness and colour of the window each second and each frame, window colour changes, photos and close-ups), microphone (every sound with pitch, length and gap; full WAV or clips), door, call button, temperature/humidity and the Pi's health. Notes from the keyboard or `--note`, report at the end. Bench and site test plan in `docs/zoll-capture.md`.
 
 ## Unreleased (AED Central web)

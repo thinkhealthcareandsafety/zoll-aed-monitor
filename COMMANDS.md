@@ -342,6 +342,19 @@ sudo systemctl start aed-monitor
 Good output: `1. OK    temperature 27.4 C   humidity 48 %   dew point 15.7 C`. A DHT22 may fail now and then; the monitor retries by itself. Check the SHT40 is seen on the bus: `i2cdetect -y 1` (it shows 44).
 Then switch it on in the dashboard: Settings, Climate sensor, sensor type, tick "Sensor fitted", Save. Details: `docs/climate-sensor.md`.
 
+## 13c2. ZOLL AED Plus: teach the camera the tick (PI)
+
+Guide: `docs/zoll-camera-training.md`. Add `--stop-monitor` before the step when the monitor runs.
+
+| What | Command |
+|---|---|
+| Find the window (tick showing) | `python3 zolltrain.py --stop-monitor find` |
+| Grow the box to the X (X showing) | `python3 zolltrain.py --stop-monitor find --colour red --add` |
+| Collect close-ups | `python3 zolltrain.py --stop-monitor collect tick --minutes 10 --light day` (also `x`, `blank`) |
+| Learn and test | `python3 zolltrain.py fit` |
+| Read it live | `python3 zolltrain.py --stop-monitor live --minutes 10` |
+| Pictures to the PC (PowerShell) | `scp sumit@aedpi:~/aed-monitor/data/zoll/find_* .` |
+
 ## 13d. ZOLL AED Plus data capture (PI)
 
 Records camera, microphone, door, button and temperature for a ZOLL AED Plus test (nothing is judged or sent).
