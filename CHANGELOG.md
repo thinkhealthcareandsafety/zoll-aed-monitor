@@ -2,6 +2,10 @@
 
 Newest first. Version numbers match `VERSION` in `aedmon.py` (shown at the bottom of the dashboard menu).
 
+## Unreleased (ZOLL AED Plus)
+- **ZOLL AED Plus groundwork:** research notes from the ZOLL manuals (`docs/zoll-aed-plus.md`: status window with green check or red X, once-a-minute low-battery beep, weekly self-test, dead battery shows the X).
+- **`zollcap.py`, ZOLL data capture:** a separate recorder (the Defibtech monitor is unchanged) for camera (brightness and colour of the window each second and each frame, window colour changes, photos and close-ups), microphone (every sound with pitch, length and gap; full WAV or clips), door, call button, temperature/humidity and the Pi's health. Notes from the keyboard or `--note`, report at the end. Bench and site test plan in `docs/zoll-capture.md`.
+
 ## Unreleased (AED Central web)
 - **Light and dark theme:** a sun/moon button in the top bar switches the whole platform; the choice is remembered in the browser (without a choice it follows the computer's setting). The logo, charts and map follow it.
 - **Map on the Overview:** every site with a map position is a pin coloured by its state (pulsing when it needs attention); click it for the cabinets, alerts and a link to the site. Map tiles come from OpenStreetMap through Leaflet 1.9.4 (bundled in `central/web/vendor`, BSD-2 licence); the security policy allows images from `tile.openstreetmap.org` only.

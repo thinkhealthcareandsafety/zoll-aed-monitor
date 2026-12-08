@@ -16,6 +16,8 @@
 | [roadmap.md](roadmap.md) | What is done and what remains for enterprise level |
 | [hardware.md](hardware.md) | Parts list, wiring pictures, cabinet layout |
 | [defibtech-signals.md](defibtech-signals.md) | How the Lifeline signals "needs attention" |
+| [zoll-capture.md](zoll-capture.md) | Recording a ZOLL AED Plus on the Pi with `zollcap.py`: sensors, wiring, bench and site test plan |
+| [zoll-aed-plus.md](zoll-aed-plus.md) | How the ZOLL AED Plus signals its status (window, beeps, self-tests), from the ZOLL manuals |
 | [central-system.md](central-system.md) | Design of the central system for many cabinets |
 | [enclosure.md](enclosure.md) | First design of the box enclosure (3D-printable files in `hardware/enclosure/`) |
 | [features.md](features.md) | **What the box can do today**, with the status of every feature |

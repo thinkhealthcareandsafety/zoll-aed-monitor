@@ -1,18 +1,18 @@
 # AED profiles: supporting more than one AED model
 
-Status: **design, not built** (2026-11-25). Goal: the monitor supports other AED models (first target: **ZOLL AED Plus**) without a rewrite. Today everything assumes the Defibtech Lifeline: a flashing status LED and a chirp pattern. A "profile" collects everything that is specific to one model.
+Status: **design, not built** (2026-11-25). The ZOLL facts from the manuals are in [zoll-aed-plus.md](zoll-aed-plus.md) (2026-12-08). Goal: the monitor supports other AED models (first target: **ZOLL AED Plus**) without a rewrite. Today everything assumes the Defibtech Lifeline: a flashing status LED and a chirp pattern. A "profile" collects everything that is specific to one model.
 
 ## What a profile contains
 | Part | Defibtech Lifeline (today) | ZOLL AED Plus (to verify) |
 |---|---|---|
-| Indicator type | flashing LED, green flash every ~5 s = ready, red double blink = attention, steady red, dark | a status **window** (left side of the handle) showing a **green check** (ready) or a **red X** (do not use); static symbol, no flashing (to verify) |
+| Indicator type | flashing LED, green flash every ~5 s = ready, red double blink = attention, steady red, dark | a status **window** (left side of the handle) showing a **green check** (ready) or a **red X** (do not use); the manual never says it flashes (verify on a unit) |
 | Visual detector | `flash`: 25 fps, brightness jump, colour of the flash | `symbol`: about 1 picture per second of a box around the window; classify check, X, blank, unclear; confirm with hysteresis |
-| Audible signal | rising chirp about 2100 to 2760 Hz, windows of 6 chirps every 30 min while a fault exists | a beep once a minute when the battery is low and the unit is off (from public manuals; pitch and pattern must be measured); beeping means do not use |
-| Silent faults | dark light = dead or missing battery, no sound | likely a blank window (to verify) |
-| Self-test | automatic daily, weekly, monthly, quarterly; manual self-test uses about one shock of battery | automatic self-tests; manual test by holding On/Off about 5 s (check the revision) |
-| Expiry defaults | pads about 2.5 years from manufacture, standard battery about 4 years standby | take from the ZOLL guide (pads and battery type differ) |
-| Help text for a fault | causes list from the Defibtech manual p. 35 | take from the ZOLL troubleshooting table |
-| Maintenance checklist | Defibtech operator's checklist | take from the ZOLL guide |
+| Audible signal | rising chirp about 2100 to 2760 Hz, windows of 6 chirps every 30 min while a fault exists | a beep once a minute when the battery is low and the unit is off (manual p. 19); whether other faults beep, and the pitch and shape, must be measured |
+| Silent faults | dark light = dead or missing battery, no sound | none expected: the manual says a dead battery shows the red X (p. 19). Pads unplugged shows only at the next self-test (every 7 days by default) |
+| Self-test | automatic daily, weekly, monthly, quarterly; manual self-test uses about one shock of battery | automatic every 7 days (settable to 1 to 7 days) and monthly at 200 J (software 5.32+); manual test by holding On/Off 5 s |
+| Expiry defaults | pads about 2.5 years from manufacture, standard battery about 4 years standby | 10 × CR123A: 5 years (software 5.32+) or 3 years (older); pads: date on the package |
+| Help text for a fault | causes list from the Defibtech manual p. 35 | ZOLL troubleshooting table (manual p. 22) |
+| Maintenance checklist | Defibtech operator's checklist | ZOLL maintenance checklist (manual p. 19 to 20) |
 
 ## Proposed structure in the code
 - New setting `aed.profile` (default `defibtech_lifeline`, then `zoll_aed_plus`), shown in Settings, Cabinet, next to "AED model". Stored per cabinet; the central system must carry it too.

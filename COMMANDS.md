@@ -342,6 +342,20 @@ sudo systemctl start aed-monitor
 Good output: `1. OK    temperature 27.4 C   humidity 48 %   dew point 15.7 C`. A DHT22 may fail now and then; the monitor retries by itself. Check the SHT40 is seen on the bus: `i2cdetect -y 1` (it shows 44).
 Then switch it on in the dashboard: Settings, Climate sensor, sensor type, tick "Sensor fitted", Save. Details: `docs/climate-sensor.md`.
 
+## 13d. ZOLL AED Plus data capture (PI)
+
+Records camera, microphone, door, button and temperature for a ZOLL AED Plus test (nothing is judged or sent).
+Full guide and test plan: `docs/zoll-capture.md`.
+
+| What | Command |
+|---|---|
+| Record 30 min (stops and restarts the monitor) | `python3 zollcap.py --label ready --minutes 30 --stop-monitor` |
+| Mark a moment (second SSH window) | `python3 zollcap.py --note "batteries out"` |
+| Stop early | `python3 zollcap.py --stop` |
+| Long run that survives logout | `sudo systemctl stop aed-monitor` then `nohup python3 zollcap.py --label site-week1 --hours 192 > data/zoll/site-week1.log 2>&1 &` |
+| List captures / report again | `python3 zollcap.py --list` / `python3 zollcap.py --report data/zoll/<folder>` |
+| Copy to the PC (PowerShell) | `scp -r sumit@aedpi-1:~/aed-monitor/data/zoll/<folder> .` |
+
 ## 14. Move to a new Pi: backup and restore (PI)
 
 **Easy way (recommended): `backup.sh` and `restore.sh`.** The backup holds your settings (alert keys, dashboard password, camera box, calibration), the history database, snapshots, saved Wi-Fi networks and the boot config. It has passwords inside: keep it private, never put it in GitHub.
