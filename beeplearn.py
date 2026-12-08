@@ -24,11 +24,14 @@ import json
 import math
 import os
 import statistics
+import signal
 import subprocess
 import sys
+import threading
 import time
 
 import beepcal
+from beepcal import np
 
 PITCH_TOL = 400         # Hz: chirps of one burst (and bursts of one AED) have about the same pitch
 MAX_CHIRP_S = 1.0       # longer tones are not chirps
@@ -163,6 +166,110 @@ def save_settings(settings):
     return True
 
 
+class _Piece:
+    """A few seconds of samples in memory, shaped like beepcal.Pcm for analyse()."""
+    def __init__(self, data, rate):
+        self.a, self.rate, self.n = data, rate, len(data)
+
+    def get(self, start, count):
+        return self.a[start:start + count].astype(np.float64)
+
+    def close(self):
+        pass
+
+
+class MinuteLog:
+    """Once a minute: what was heard in the last minute, and the chirp bursts so far (printed and saved)."""
+    def __init__(self, path, rate, chirps, burst_seconds, logpath):
+        self.path, self.rate, self.chirps, self.burst_seconds = path, rate, chirps, burst_seconds
+        self.done, self.recent, self.bursts, self.last_burst = 0, [], [], -1e9
+        self.log = open(logpath, "a")
+
+    def line(self, text):
+        print(text, flush=True)
+        self.log.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text.strip() + "\n")
+        self.log.flush()
+
+    def step(self, elapsed, left):
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.done * 2)
+                raw = f.read()
+        except OSError:
+            raw = b""
+        raw = raw[:len(raw) // 2 * 2]
+        a = np.frombuffer(raw, dtype="<i2")
+        t0 = self.done / float(self.rate)
+        self.done += len(a)
+        info = "no sound!"
+        if len(a) >= self.rate * 3:
+            try:
+                floor, evs = beepcal.analyse(_Piece(a, self.rate), lo=800)
+            except SystemExit:
+                floor, evs = 0, []
+            for e in evs:
+                e["t"] += t0
+            tones = [e for e in evs if e["dur"] <= MAX_CHIRP_S]
+            self.recent = [e for e in self.recent if e["t"] >= t0 - 2 * self.burst_seconds] + tones
+            new = [b for b in find_bursts(self.recent, self.chirps, self.burst_seconds)
+                   if b[0]["t"] > self.last_burst + 2 * self.burst_seconds]
+            info = "noise %d, chirp-like tones %d" % (floor, len(tones))
+            if tones:
+                info += " (%d Hz)" % statistics.median(e["f_peak"] for e in tones)
+            for b in new:
+                self.bursts.append(b)
+                self.last_burst = b[0]["t"]
+                info += " | BURST of %d chirps at %s" % (len(b), time.strftime("%H:%M:%S", time.localtime(self.start + b[0]["t"])))
+        self.line("  %s  %s recorded, %s left | %s | bursts so far: %d" % (
+            time.strftime("%H:%M"), beepcal.hms(elapsed), beepcal.hms(left), info, len(self.bursts)))
+
+
+def record(device, seconds, path, chirps, burst_seconds):
+    """Record until the time is up, 'stop' + Enter, or Ctrl+C, with a log line every minute."""
+    cmd = ["arecord", "-q", "-D", device, "-f", "S16_LE", "-r", str(RATE), "-c", "1", "-t", "raw"]
+    stop = threading.Event()
+
+    def reader():
+        try:
+            for line in sys.stdin:
+                if line.strip().lower() in beepcal.STOP_WORDS:
+                    stop.set()
+                    return
+        except (OSError, ValueError):
+            pass
+    threading.Thread(target=reader, daemon=True).start()
+    out = open(path, "wb")
+    proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.PIPE)
+    ml = MinuteLog(path, RATE, chirps, burst_seconds, path[:-4] + ".log")
+    t0 = ml.start = time.time()
+    next_log = t0 + 60
+    ml.line("Listening for up to %s. Type  stop  and press Enter to finish earlier (or Ctrl+C). Log: %s" % (
+        beepcal.hms(seconds), ml.log.name))
+    try:
+        while not stop.is_set() and time.time() - t0 < seconds:
+            if proc.poll() is not None:
+                err = proc.stderr.read().decode(errors="replace").strip()[:200]
+                ml.line("The microphone stopped (%s). Using what was recorded." % err)
+                break
+            time.sleep(0.5)
+            if time.time() >= next_log:
+                next_log += 60
+                out.flush()
+                ml.step(time.time() - t0, max(0, seconds - (time.time() - t0)))
+    except KeyboardInterrupt:
+        print("\nStopping ...")
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    out.close()
+    ml.line("Recorded %s." % beepcal.hms(time.time() - t0))
+    ml.log.close()
+    return t0
+
+
 def use_callers_sound_names():
     """Under sudo, ALSA looks in /root/.asoundrc and cannot find names like mic_plug from the user's own file."""
     user = os.environ.get("SUDO_USER")
@@ -180,7 +287,7 @@ def mic_works(device):
     return r.returncode == 0, r.stderr.decode(errors="replace").strip().splitlines()[-1:] or [""]
 
 
-def listen(minutes, device):
+def listen(minutes, device, chirps=6, burst_seconds=10):
     """Record from the microphone. A shared microphone (like mic_plug) is used while the monitor keeps
     running; only when the microphone is busy is the monitor paused. Stops early on 'stop' + Enter or Ctrl+C."""
     use_callers_sound_names()
@@ -197,7 +304,7 @@ def listen(minutes, device):
     else:
         sys.exit("Could not record from '%s': %s" % (device, err[0]))
     try:
-        beepcal.record(device, RATE, minutes * 60, path)
+        record(device, minutes * 60, path, chirps, burst_seconds)
     finally:
         if paused:
             print("Starting the monitor again ...")
@@ -232,7 +339,7 @@ def main():
         device = a.device or cfg.get("audio", {}).get("device") or "default"
         print("Microphone: %s.  Rule: %d chirps within %g s, a burst every %g min." % (
             device, a.chirps, a.burst_seconds, a.interval_minutes))
-        path, paused = listen(a.listen, device)
+        path, paused = listen(a.listen, device, a.chirps, a.burst_seconds)
         print("\nAnalysing ...", flush=True)
     try:
         pcm = beepcal.Pcm(path, a.rate)
