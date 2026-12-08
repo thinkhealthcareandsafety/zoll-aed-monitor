@@ -593,7 +593,7 @@ class CentralAgent:
             self._restart_after()
 
     # ---------------------------------------------------------------- learning the AED beep
-    LEARN_ARGS = {"minutes": (30, 240, 120), "chirps": (2, 20, 6), "burst_seconds": (2, 60, 10),
+    LEARN_ARGS = {"minutes": (30, 240, 120), "chirps": (2, 20, 6), "burst_seconds": (2, 120, 60),
                   "interval_minutes": (5, 240, 30)}
     learn_tick = 1.0                                  # seconds between checks while listening (tests make it short)
     learn_scale = 60.0                                # seconds per "minute" (tests make it short)

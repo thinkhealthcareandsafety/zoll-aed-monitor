@@ -39,6 +39,31 @@ def make_sound(path, minutes, interval_min, chirps=6, gap=1.6, seed=1, others=8)
     np.clip(x, -32767, 32767).astype("<i2").tofile(path)
 
 
+def make_like_the_cabinet(path, minutes, interval_min, seed=3):
+    """What the cabinet really recorded (2026-12-08): a very quiet microphone (noise rms about 4), 6 chirps
+    10 s apart (one burst lasts 50 s), starting near 1900-2200 Hz and rising, some ending in an echo at a lower
+    pitch, and many faint hiss blips at every pitch."""
+    total = int(minutes * 60)
+    rng = np.random.default_rng(seed)
+    x = rng.normal(0, 4, total * RATE)
+
+    def tone(t0, f0, f1, d, amp):
+        n = int(d * RATE)
+        tt = np.arange(n) / RATE
+        i = int(t0 * RATE)
+        x[i:i + n] += amp * np.sin(2 * np.pi * (f0 * tt + (f1 - f0) * tt * tt / (2 * d))) * np.hanning(n)
+
+    for b in range(40, total - 60, int(interval_min * 60)):
+        for k in range(6):
+            t = b + k * 10
+            tone(t, rng.uniform(1900, 2200), 3300, 0.12, 110)
+            if k % 2:
+                tone(t + 0.12, 1620, 1620, 0.06, 60)     # echo: the end pitch jumps down
+    for t in rng.uniform(1, total - 1, total // 5):      # hiss blips, about 2x the noise
+        tone(t, rng.uniform(800, 3800), 0, 0.05, 12)
+    np.clip(x, -32767, 32767).astype("<i2").tofile(path)
+
+
 def run_learn(path, **rule):
     pcm = beepcal.Pcm(path, RATE)
     floor, events = beepcal.analyse(pcm, lo=800)
@@ -68,6 +93,18 @@ class AnalysisTests(unittest.TestCase):
         self.assertGreaterEqual(s["freq_max"], 3000)
         self.assertEqual(r["false_per_hour"], 0)
         self.assertIn("Heard 4 bursts", r["message"])
+
+    def test_the_real_cabinet_sound(self):
+        p = os.path.join(self.dir, "cabinet.raw")
+        make_like_the_cabinet(p, 17, 5)
+        r = run_learn(p, chirps=6, burst_seconds=60, interval_minutes=5)
+        self.assertTrue(r["ok"] and r["apply"], r["message"])
+        self.assertEqual((r["bursts"], r["chirps_per_burst"], r["missed"]), (4, 6, 0))
+        s = r["settings"]
+        self.assertTrue(1500 <= s["freq_min"] <= 2150 and 3000 <= s["freq_max"] <= 3900, s)     # covers 2195 Hz, where the monitor hears it
+        self.assertLessEqual(r["false_per_hour"], 1)
+        old = run_learn(p, chirps=6, burst_seconds=10, interval_minutes=5)    # the first try: wrong burst length
+        self.assertFalse(old["apply"])
 
     def test_no_bursts_means_no_change(self):
         p = os.path.join(self.dir, "none.raw")
@@ -125,7 +162,7 @@ class LearnCommandTests(AgentCase):
     def test_server_checks_the_rule(self):
         self.send()
         self.assertEqual(json.loads(self.cmd()["args_json"]),
-                         {"minutes": 120, "chirps": 6, "burst_seconds": 10, "interval_minutes": 30})
+                         {"minutes": 120, "chirps": 6, "burst_seconds": 60, "interval_minutes": 30})
         self.send(expect=400, minutes=10)
         self.send(expect=400, chirps=0)
         self.send(expect=400, minutes=40, interval_minutes=30)        # would hear only one burst

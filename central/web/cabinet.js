@@ -16,7 +16,7 @@ async function runCmd(type, args, what) {
 // The cabinet listens for a while, finds the AED's chirp bursts by their rule and sets the beep detector itself.
 function learnBeepDlg(c) {
   const f = [["minutes", "Listen for (minutes)", 120, 30, 240, "2 hours hears about 4 bursts. The monitor keeps working while it listens."],
-    ["chirps", "Chirps in one burst", 6, 2, 20, ""], ["burst_seconds", "One burst lasts (seconds)", 10, 2, 60, ""],
+    ["chirps", "Chirps in one burst", 6, 2, 20, ""], ["burst_seconds", "One burst lasts (seconds, first to last chirp)", 60, 2, 120, "6 chirps 10 s apart take about 50 s: use 60."],
     ["interval_minutes", "Time from one burst to the next (minutes)", 30, 5, 240, ""]];
   const inputs = {};
   const body = h("div", {}, h("p", {}, "Use this after the microphone has been moved. " + c.name + " listens without stopping, finds the AED's chirp bursts by the rule below, " +

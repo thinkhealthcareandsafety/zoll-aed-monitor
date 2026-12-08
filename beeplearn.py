@@ -2,7 +2,7 @@
 """
 Learn the AED's chirp from a long recording and work out the beep detector settings by itself.
 
-The AED chirps in bursts: a few chirps close together (for example 6 chirps within 10 seconds),
+The AED chirps in bursts: a few chirps close together (for example 6 chirps, 10 seconds apart, so within about 60 seconds),
 then it is silent until the next burst (for example 30 minutes later). This finds those bursts
 in the sound, checks that they repeat on that rule, measures the chirp (pitch, length, loudness)
 and proposes the audio settings for the monitor, with the false beeps per hour they would give.
@@ -37,13 +37,14 @@ PITCH_TOL = 400         # Hz: chirps of one burst (and bursts of one AED) have a
 MAX_CHIRP_S = 1.0       # longer tones are not chirps
 RATE = 8000
 FALSE_PER_HOUR_OK = 4.0  # more false beeps than this per hour: do not apply by itself
+STRONG_X = 3.0          # a chirp is at least this many times louder than the background (faint hiss is 2x)
 
 
 def find_bursts(events, chirps, burst_seconds):
     """Groups of at least `need` similar chirps within the burst time. Returns a list of event lists."""
     need = max(2 if chirps <= 2 else 3, int(math.ceil(0.6 * chirps)))
     window = burst_seconds * 1.5 + 1.0
-    ev = [e for e in events if e["dur"] <= MAX_CHIRP_S]
+    ev = [e for e in events if e["dur"] <= MAX_CHIRP_S and e["loud"] >= STRONG_X]
     out, i = [], 0
     while i < len(ev):
         t0, f0 = ev[i]["t"], ev[i]["f_peak"]
@@ -75,7 +76,29 @@ def gap_fits(gap, interval):
     return k >= 1 and abs(gap - k * interval) <= 0.3 * interval
 
 
-def learn(floor, events, total, chirps=6, burst_seconds=10, interval_minutes=30):
+def propose(mem):
+    """beepcal's settings, but the pitch range comes from the chirp's start and loudest pitch only: the pitch
+    measured in the last 50 ms of a chirp is often the echo or the noise and jumps around."""
+    s = beepcal.propose(mem)
+    pct = beepcal.pct
+    ff, fp = [e["f_first"] for e in mem], [e["f_peak"] for e in mem]
+    rise = [e["f_last"] - e["f_first"] for e in mem]
+    up = [e["f_last"] for e in mem if e["f_last"] > e["f_first"]]
+    lo = min(pct(ff, 5), pct(fp, 5))
+    hi = max(pct(fp, 95), pct(up, 50) if up else 0)
+    s["freq_min"] = int(beepcal.clamp(round((lo - 300) / 50) * 50, 200, 3800))
+    s["freq_max"] = int(beepcal.clamp(round((hi + 300) / 50) * 50, 400, beepcal.MONITOR_MAX_HZ))
+    s["freq_max"] = max(s["freq_max"], s["freq_min"] + 200)
+    rising = sum(1 for r in rise if r >= 400) / float(len(rise))
+    if rising >= 0.9:                                 # every chirp clearly rises: require it (fewer false beeps)
+        good = [r for r in rise if r >= 400]
+        s["sweep"] = int(round(beepcal.clamp(0.5 * pct(good, 10), 200, 1500) / 50) * 50)
+    else:
+        s["sweep"] = 0
+    return s
+
+
+def learn(floor, events, total, chirps=6, burst_seconds=60, interval_minutes=30):
     interval = interval_minutes * 60.0
     res = {"ok": False, "apply": False, "settings": None, "bursts": 0, "events": len(events),
            "noise_rms": round(floor), "listened_minutes": round(total / 60.0, 1)}
@@ -90,14 +113,14 @@ def learn(floor, events, total, chirps=6, burst_seconds=10, interval_minutes=30)
     gaps = [y - x for x, y in zip(starts, starts[1:])]
     fit = [g for g in gaps if gap_fits(g, interval)]
     mem = [e for b in bursts for e in b]
-    s = beepcal.propose(mem)
+    s = propose(mem)
     mem_ids = {id(e) for e in mem}
     others = [e for e in events if id(e) not in mem_ids]
     false = sum(1 for e in others if beepcal.passes(e, s))
     miss = sum(1 for e in mem if not beepcal.passes(e, s))
     fph = false * 3600.0 / max(total, 1.0)
     ff = statistics.median(e["f_first"] for e in mem)
-    fl = statistics.median(e["f_last"] for e in mem)
+    fl = statistics.median(e["f_peak"] for e in mem)
     per = statistics.median(len(b) for b in bursts)
     res.update({"ok": True, "settings": s, "chirps_per_burst": per, "pitch_start": round(ff), "pitch_end": round(fl),
                 "chirp_seconds": round(statistics.median(e["dur"] for e in mem), 2),
@@ -115,7 +138,7 @@ def learn(floor, events, total, chirps=6, burst_seconds=10, interval_minutes=30)
         why.append("other sounds would give %.1f false beeps per hour" % fph)
     if miss:
         why.append("%d chirps would still be missed" % miss)
-    if max(e["f_last"] for e in mem) > beepcal.MONITOR_MAX_HZ - 100:
+    if beepcal.pct([e["f_peak"] for e in mem], 95) > beepcal.MONITOR_MAX_HZ - 100:
         why.append("the chirp is near the highest pitch the monitor can hear")
     res["apply"] = not why
     sets = "%d-%d Hz, strength %s, sweep %s, loudness %sx, length %s s" % (
@@ -180,7 +203,7 @@ class _Piece:
 
 class MinuteLog:
     """Once a minute: what was heard in the last minute, and the chirp bursts so far (printed and saved)."""
-    def __init__(self, path, rate, chirps, burst_seconds, logpath):
+    def __init__(self, path, rate, chirps, burst_seconds, logpath):  # noqa: D401
         self.path, self.rate, self.chirps, self.burst_seconds = path, rate, chirps, burst_seconds
         self.done, self.recent, self.bursts, self.last_burst = 0, [], [], -1e9
         self.log = open(logpath, "a")
@@ -287,7 +310,7 @@ def mic_works(device):
     return r.returncode == 0, r.stderr.decode(errors="replace").strip().splitlines()[-1:] or [""]
 
 
-def listen(minutes, device, chirps=6, burst_seconds=10):
+def listen(minutes, device, chirps=6, burst_seconds=60):
     """Record from the microphone. A shared microphone (like mic_plug) is used while the monitor keeps
     running; only when the microphone is busy is the monitor paused. Stops early on 'stop' + Enter or Ctrl+C."""
     use_callers_sound_names()
@@ -327,7 +350,7 @@ def main():
     ap.add_argument("--device", help="microphone (default: the one in aedmon_config.json)")
     ap.add_argument("--rate", type=int, default=RATE, help="sample rate of a .raw file (default 8000)")
     ap.add_argument("--chirps", type=int, default=6, help="chirps in one burst (default 6)")
-    ap.add_argument("--burst-seconds", type=float, default=10, help="length of one burst (default 10)")
+    ap.add_argument("--burst-seconds", type=float, default=60, help="time from the first to the last chirp of a burst (default 60)")
     ap.add_argument("--interval-minutes", type=float, default=30, help="time from one burst to the next (default 30)")
     ap.add_argument("--no-apply", action="store_true", help="only show the settings, do not save them")
     ap.add_argument("--keep", action="store_true", help="keep the recorded sound file")

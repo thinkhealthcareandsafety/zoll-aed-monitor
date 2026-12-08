@@ -567,7 +567,7 @@ class App:
             need(re.match(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?$", url), "The new address must look like https://aed.example.com")
             args = {"url": url}
         elif t == "learn_beep":           # listen for a while, find the AED's chirp bursts, set the detector by itself
-            rules = {"minutes": (30, 240, 120), "chirps": (2, 20, 6), "burst_seconds": (2, 60, 10),
+            rules = {"minutes": (30, 240, 120), "chirps": (2, 20, 6), "burst_seconds": (2, 120, 60),
                      "interval_minutes": (5, 240, 30)}
             out = {}
             for k, (lo, hi, dflt) in rules.items():
