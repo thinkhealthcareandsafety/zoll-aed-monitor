@@ -94,7 +94,7 @@ function renderClimate(){const c=S&&S.climate;if(!c)return;const on=c.enabled;$(
  setKpi('crng',c.min24==null?'-':c.min24.toFixed(1)+' to '+c.max24.toFixed(1)+' °C','lowest and highest');
  if(c.error&&c.t==null)$('clim-off').classList.remove('hidden'),$('clim-off').textContent=c.error;else if(c.error&&stale)$('clim-off').classList.remove('hidden'),$('clim-off').textContent=c.error}
 function renderSetup(){if(!S)return;const ex=S.expiry||{},st=S.site||{};
- const items=[[S.zoll?'Camera taught the ZOLL window':'Status light found',S.zoll?!!S.zoll.taught:!!S.roi,'camera',S.zoll?'Run zolltrain.py on the Pi':'Find the light'],['Alerts set up',S.alerts.channels.length>0,'channels','Set up alerts'],['Cabinet details entered',!!(st.location&&st.aed_model),'site','Enter details'],
+ const items=[['Status light found',!!S.roi,'camera','Find the light'],['Alerts set up',S.alerts.channels.length>0,'channels','Set up alerts'],['Cabinet details entered',!!(st.location&&st.aed_model),'site','Enter details'],
   ['Pad and battery dates entered',!!((ex.pads||{}).date&&(ex.battery||{}).date),'site','Enter dates'],['Microphone listening for beeps',!!S.audio.enabled,'sound','Sound settings']];
  const n=items.filter(x=>x[1]).length;$('setup').classList.toggle('hidden',n===items.length);if(n===items.length)return;
  $('setup').innerHTML='<h2>Finish setting up this cabinet · '+n+' of '+items.length+' done</h2><div class="pbar"><i style="width:'+(n/items.length*100)+'%"></i></div><ul class="todo">'+
