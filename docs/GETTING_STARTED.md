@@ -11,7 +11,7 @@ For anyone who joins the AED Cabinet Monitor project. Follow the steps **in orde
 | Item | How to get it |
 |---|---|
 | A Windows PC | Windows 10 or 11 (the steps were written on Windows 10) |
-| A GitHub account | Create one at github.com, then **ask Sumit to add you** to the repository `thinkhealthcareandsafety/aed-monitor` |
+| A GitHub account | Create one at github.com, then **ask Sumit to add you** to the repository `thinkhealthcareandsafety/zoll-aed-monitor` |
 | A Tailscale account | Sumit **invites you** (section 3). Do not create a separate Tailscale network of your own |
 | The Pi passwords | From Sumit, privately (see the box above) |
 | Internet | Both your PC and the Pi need it |
@@ -37,7 +37,7 @@ For anyone who joins the AED Cabinet Monitor project. Follow the steps **in orde
 2. Download the code. In PowerShell, pick a folder (for example your Documents) and run:
    ```powershell
    cd $HOME\Documents
-   git clone https://github.com/thinkhealthcareandsafety/aed-monitor.git
+   git clone https://github.com/thinkhealthcareandsafety/zoll-aed-monitor.git
    cd aed-monitor
    ```
    A browser window opens the first time to sign in to GitHub: sign in and allow it. (If it asks for a password in the console, use a *personal access token* instead of your account password: GitHub, Settings, Developer settings, Personal access tokens.)

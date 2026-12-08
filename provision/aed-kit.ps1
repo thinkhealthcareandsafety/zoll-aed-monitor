@@ -83,7 +83,7 @@ function Invoke-Init {
   Write-Text $pj (($cfg | ConvertTo-Json -Depth 6) + "`n")
 
   Write-Host "`n4/4  ONE step on GitHub (once, for all Pis)"
-  Write-Host "Open  https://github.com/thinkhealthcareandsafety/aed-monitor/settings/keys  ->  Add deploy key"
+  Write-Host "Open  https://github.com/thinkhealthcareandsafety/zoll-aed-monitor/settings/keys  ->  Add deploy key"
   Write-Host "  Title: aed-fleet     Allow write access: leave UNTICKED     Key: paste this line:`n"
   Write-Host $deployPub -ForegroundColor Yellow
   Write-Host "`nDone. The folder my-kit is ready. Keep my-kit and my-kit-keys private (they hold keys and passwords)."

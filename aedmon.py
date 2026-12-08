@@ -101,7 +101,7 @@ DEFAULT_CONFIG = {
     "site": {"name": "AED 1", "location": "",
              "aed_model": "", "aed_serial": "", "installed": "", "last_service": "", "contact": "",
              "pads_expiry": "", "battery_expiry": ""},      # dates as YYYY-MM-DD; shown on the dashboard
-    "aed": {"profile": "defibtech_lifeline"},   # which AED is in the cabinet: how the camera reads it (PROFILES)
+    "aed": {"profile": "zoll_aed_plus"},   # which AED is in the cabinet: how the camera reads it (PROFILES)
     "zoll": {                     # ZOLL AED Plus only (aed.profile = zoll_aed_plus); docs/zoll-camera-training.md
         "tick_seconds": 10,       # the green tick must be read this long before the AED counts as ready
         "x_seconds": 60,          # the red X must be read this long before "not ready" (it shows ~5 s at power-on)
@@ -1348,7 +1348,7 @@ class Monitor:
             cfg["camera"] = copy.deepcopy(DEFAULT_CONFIG["camera"])
             cfg["camera"]["flip"] = deep_merge(DEFAULT_CONFIG, data)["camera"]["flip"]
             cfg["detection"] = copy.deepcopy(DEFAULT_CONFIG["detection"])
-        if cfg["aed"].get("profile") not in PROFILES:
+        if cfg["aed"].get("profile") not in PROFILES:      # this repository is for ZOLL cabinets
             cfg["aed"]["profile"] = DEFAULT_CONFIG["aed"]["profile"]
         return cfg
 

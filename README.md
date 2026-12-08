@@ -1,4 +1,18 @@
-# AED Monitor
+# ZOLL AED Plus Monitor
+
+Watches a **ZOLL AED Plus** in its cabinet with a Raspberry Pi: the camera reads the status window (green tick = ready,
+red X = not ready), the microphone listens for its beeps, and the door switch, call button and temperature sensor work
+as in the Defibtech cabinets. Built from the Defibtech AED Monitor (`thinkhealthcareandsafety/aed-monitor`); the same
+program still watches a Defibtech when Settings > Cabinet > AED type is `defibtech_lifeline`, but here the default is
+`zoll_aed_plus`. Both kinds of cabinet report to the same AED Central.
+
+**ZOLL guides:** how the ZOLL signals its status [`docs/zoll-aed-plus.md`](docs/zoll-aed-plus.md) ·
+teach the camera the window [`docs/zoll-camera-training.md`](docs/zoll-camera-training.md) (`zolltrain.py`) ·
+record everything for a test [`docs/zoll-capture.md`](docs/zoll-capture.md) (`zollcap.py`).
+On a new ZOLL Pi: install as below (the clone goes into `~/aed-monitor` so every path in the docs fits), then teach the
+camera before you rely on the alerts.
+
+## The Defibtech monitor this is based on
 
 Watches the status light (ASI) of a Defibtech Lifeline AED with a Raspberry Pi
 camera, records it and sends alerts. The monitor is `aedmon.py`, the web page is `dashboard.html`. Styles and scripts for the page are in `ui/`. **New teammate? Start with [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md).** More documentation (decisions, roadmap, hardware, security, central-system design) is in [`docs/`](docs/README.md); **many cabinets in one place: the central platform is described in [`docs/central-server.md`](docs/central-server.md)**; changes per version are in [`CHANGELOG.md`](CHANGELOG.md).
@@ -24,7 +38,7 @@ and the installer `install-pi.sh`.
 2. **Log in, get the program** (the repository is private: make the read-only deploy key as shown in "First install on a Pi" below):
    ```bash
    sudo apt install -y git
-   git clone git@github.com:thinkhealthcareandsafety/aed-monitor.git ~/aed-monitor && cd ~/aed-monitor
+   git clone git@github.com:thinkhealthcareandsafety/zoll-aed-monitor.git ~/aed-monitor && cd ~/aed-monitor
    ```
 3. **Moving from another Pi?** Copy your saved `aedmon_config.json` (and `data/` if you want the history) into `~/aed-monitor/`
    first. They hold your keys and passwords and are never stored in GitHub (`aedmon_config.example.json` shows the setting names).
@@ -51,7 +65,7 @@ Host github.com
   IdentityFile ~/.ssh/aed_deploy
   StrictHostKeyChecking accept-new
 EOF
-git clone git@github.com:thinkhealthcareandsafety/aed-monitor.git ~/aed-monitor
+git clone git@github.com:thinkhealthcareandsafety/zoll-aed-monitor.git ~/aed-monitor
 cd ~/aed-monitor && python3 aedmon.py          # test run (prints the dashboard password)
 sudo python3 aedmon.py --install-service       # start automatically on boot
 ```

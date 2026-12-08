@@ -111,7 +111,7 @@ s_network() {
 
 s_clone() {
   local repo branch uhome
-  repo="$(cfg repo git@github.com:thinkhealthcareandsafety/aed-monitor.git)"
+  repo="$(cfg repo git@github.com:thinkhealthcareandsafety/zoll-aed-monitor.git)"
   branch="$(cfg branch main)"
   uhome="$(getent passwd "$USER_NAME" | cut -d: -f6)"
   [ -n "$uhome" ] || { log "   user $USER_NAME does not exist"; return 1; }

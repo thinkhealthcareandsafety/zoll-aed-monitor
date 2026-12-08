@@ -185,14 +185,18 @@ class MonitorProfile(unittest.TestCase):
         self.assertFalse(m.start_find(manual=True))
 
 
+DEFIB = dict(aedmon.DEFAULT_CONFIG, aed={"profile": "defibtech_lifeline"})
+
+
 class DefibtechUnchanged(unittest.TestCase):
-    def test_default_profile_is_defibtech(self):
-        self.assertEqual(aedmon.DEFAULT_CONFIG["aed"]["profile"], "defibtech_lifeline")
-        self.assertFalse(aedmon.is_zoll(aedmon.DEFAULT_CONFIG))
+    def test_default_profile_is_zoll(self):
+        self.assertEqual(aedmon.DEFAULT_CONFIG["aed"]["profile"], "zoll_aed_plus")
+        self.assertTrue(aedmon.is_zoll(aedmon.DEFAULT_CONFIG))
+        self.assertFalse(aedmon.is_zoll(DEFIB))
 
     def test_defibtech_words_unchanged(self):
         for code in aedmon.STATUS:
-            self.assertEqual(aedmon.status_info(aedmon.DEFAULT_CONFIG, code), aedmon.STATUS[code])
+            self.assertEqual(aedmon.status_info(DEFIB, code), aedmon.STATUS[code])
 
     def test_unknown_profile_falls_back(self):
         folder = tempfile.mkdtemp()
@@ -201,7 +205,7 @@ class DefibtechUnchanged(unittest.TestCase):
             json.dump({"version": 3, "aed": {"profile": "something_else"}}, f)
         m = aedmon.Monitor.__new__(aedmon.Monitor)
         m.cfg_path = path
-        self.assertEqual(m.load_config()["aed"]["profile"], "defibtech_lifeline")
+        self.assertEqual(m.load_config()["aed"]["profile"], "zoll_aed_plus")
 
     def test_defibtech_camera_command_unchanged(self):
         m = make_monitor(tempfile.mkdtemp(), profile="defibtech_lifeline")

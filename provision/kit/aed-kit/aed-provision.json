@@ -2,7 +2,7 @@
   "user": "aed",
   "hostname_prefix": "aed",
   "site": {"name": "AED 1", "location": ""},
-  "repo": "git@github.com:thinkhealthcareandsafety/aed-monitor.git",
+  "repo": "git@github.com:thinkhealthcareandsafety/zoll-aed-monitor.git",
   "branch": "main",
   "options": {
     "i2s_mic": true,
