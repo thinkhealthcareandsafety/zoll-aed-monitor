@@ -10,8 +10,9 @@ and proposes the audio settings for the monitor, with the false beeps per hour t
 Used by the "Learn the AED beep" command from AED Central (the cabinet listens for 2 hours, then
 runs this), and by hand:
 
-    python3 beeplearn.py --file data/beeplearn.raw                   # 8000 Hz raw sound, 6 chirps / 10 s / 30 min
-    python3 beeplearn.py --file day.wav --chirps 4 --interval-minutes 15 --json
+    sudo python3 beeplearn.py --listen 120    # listen 2 hours (type  stop  + Enter, or Ctrl+C, to finish early),
+                                              # then analyse and save the settings (the monitor is paused meanwhile)
+    python3 beeplearn.py --file day.wav --chirps 4 --interval-minutes 15 --no-apply
 
 Prints a short report, or one JSON object with --json:
     {"ok": bool, "apply": bool, "message": str, "settings": {...}, ...}
@@ -20,13 +21,17 @@ Prints a short report, or one JSON object with --json:
 import argparse
 import json
 import math
+import os
 import statistics
+import subprocess
 import sys
+import time
 
 import beepcal
 
 PITCH_TOL = 400         # Hz: chirps of one burst (and bursts of one AED) have about the same pitch
 MAX_CHIRP_S = 1.0       # longer tones are not chirps
+RATE = 8000
 FALSE_PER_HOUR_OK = 4.0  # more false beeps than this per hour: do not apply by itself
 
 
@@ -115,17 +120,97 @@ def learn(floor, events, total, chirps=6, burst_seconds=10, interval_minutes=30)
     return res
 
 
+def monitor_running():
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", "aed-monitor"], stderr=subprocess.DEVNULL).returncode == 0
+    except FileNotFoundError:
+        return False
+
+
+def systemctl(action):
+    r = subprocess.run(["systemctl", action, "aed-monitor"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if r.returncode:
+        print("Could not %s the monitor: %s" % (action, r.stdout.decode(errors="replace").strip()))
+    return r.returncode == 0
+
+
+def load_config():
+    try:
+        with open(beepcal.CONFIG) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save_settings(settings):
+    cfg = load_config()
+    if cfg is None:
+        print("aedmon_config.json was not found: nothing saved.")
+        return False
+    old = dict(cfg.get("audio", {}))
+    cfg.setdefault("audio", {}).update(settings)
+    tmp = beepcal.CONFIG + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, beepcal.CONFIG)
+    with open(beepcal.CONFIG + ".before-beeplearn", "w") as f:      # to go back: copy this over aedmon_config.json
+        json.dump({"audio": old}, f, indent=2)
+    print("Saved into aedmon_config.json (the old audio settings are in aedmon_config.json.before-beeplearn).")
+    return True
+
+
+def listen(minutes, device):
+    """Record from the microphone (the monitor is paused meanwhile). Stops early on 'stop' + Enter or Ctrl+C."""
+    os.makedirs(os.path.join(beepcal.HERE, "data"), exist_ok=True)
+    path = os.path.join(beepcal.HERE, "data", "beeplearn_%s.raw" % time.strftime("%Y%m%d-%H%M%S"))
+    paused = monitor_running()
+    if paused:
+        if os.geteuid() != 0:
+            sys.exit("The monitor is using the microphone. Run this with sudo, so it can pause the monitor:\n"
+                     "  sudo python3 beeplearn.py --listen %g" % minutes)
+        print("Pausing the monitor while listening (it starts again by itself afterwards) ...")
+        systemctl("stop")
+        time.sleep(2)                                   # let it release the microphone
+    try:
+        beepcal.record(device, RATE, minutes * 60, path)
+    finally:
+        if paused:
+            print("Starting the monitor again ...")
+            systemctl("start")
+    return path, paused
+
+
+def ask(question):
+    try:
+        return input(question).strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Learn the AED chirp from a recording")
-    ap.add_argument("--file", required=True, help="recording (.wav, or .raw 16-bit mono)")
-    ap.add_argument("--rate", type=int, default=8000, help="sample rate of a .raw file (default 8000)")
+    ap = argparse.ArgumentParser(description="Learn the AED chirp and set the beep detector")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--listen", type=float, metavar="MINUTES", help="listen to the microphone for this long (e.g. 120)")
+    src.add_argument("--file", help="analyse a recording (.wav, or .raw 16-bit mono) instead")
+    ap.add_argument("--device", help="microphone (default: the one in aedmon_config.json)")
+    ap.add_argument("--rate", type=int, default=RATE, help="sample rate of a .raw file (default 8000)")
     ap.add_argument("--chirps", type=int, default=6, help="chirps in one burst (default 6)")
     ap.add_argument("--burst-seconds", type=float, default=10, help="length of one burst (default 10)")
     ap.add_argument("--interval-minutes", type=float, default=30, help="time from one burst to the next (default 30)")
-    ap.add_argument("--json", action="store_true", help="print one JSON object")
+    ap.add_argument("--no-apply", action="store_true", help="only show the settings, do not save them")
+    ap.add_argument("--keep", action="store_true", help="keep the recorded sound file")
+    ap.add_argument("--json", action="store_true", help="print one JSON object (no questions, nothing saved)")
     a = ap.parse_args()
+    path, paused = a.file, False
+    if a.listen:
+        cfg = load_config() or {}
+        device = a.device or cfg.get("audio", {}).get("device") or "default"
+        print("Microphone: %s.  Rule: %d chirps within %g s, a burst every %g min." % (
+            device, a.chirps, a.burst_seconds, a.interval_minutes))
+        path, paused = listen(a.listen, device)
+        print("\nAnalysing ...", flush=True)
     try:
-        pcm = beepcal.Pcm(a.file, a.rate)
+        pcm = beepcal.Pcm(path, a.rate)
         total = pcm.n / float(pcm.rate)
         floor, events = beepcal.analyse(pcm, lo=800)
         pcm.close()
@@ -137,14 +222,33 @@ def main():
         if len(events) > beepcal.MAX_EVENTS:
             events = sorted(sorted(events, key=lambda e: -e["ratio"])[:beepcal.MAX_EVENTS], key=lambda e: e["t"])
         res = learn(floor, events, total, a.chirps, a.burst_seconds, a.interval_minutes)
+    if a.listen:
+        if a.keep:
+            print("Sound file kept: %s" % path)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
     if a.json:
         print(json.dumps(res))
-    else:
-        print(res["message"])
-        if res.get("settings"):
-            for k, v in res["settings"].items():
-                print("  %-9s %s" % (k, v))
-    return 0 if res["ok"] else 1
+        return 0 if res["ok"] else 1
+    print(res["message"])
+    if not res.get("settings"):
+        return 1
+    for k, v in res["settings"].items():
+        print("  %-9s %s" % (k, v))
+    if a.no_apply:
+        return 0
+    if not res["apply"] and not ask("These settings are not reliable. Save them anyway? [y/N] "):
+        print("Nothing changed.")
+        return 0
+    if save_settings(res["settings"]) and monitor_running():
+        print("Restarting the monitor to use them ...")
+        systemctl("restart")
+    elif paused is False and not monitor_running():
+        print("Start the monitor to use them:  sudo systemctl start aed-monitor")
+    return 0
 
 
 if __name__ == "__main__":
