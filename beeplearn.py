@@ -10,8 +10,9 @@ and proposes the audio settings for the monitor, with the false beeps per hour t
 Used by the "Learn the AED beep" command from AED Central (the cabinet listens for 2 hours, then
 runs this), and by hand:
 
-    sudo python3 beeplearn.py --listen 120    # listen 2 hours (type  stop  + Enter, or Ctrl+C, to finish early),
-                                              # then analyse and save the settings (the monitor is paused meanwhile)
+    python3 beeplearn.py --listen 120         # listen 2 hours (type  stop  + Enter, or Ctrl+C, to finish early),
+                                              # then analyse, save the settings and restart the monitor
+                                              # (run it as the user whose ~/.asoundrc has the microphone, not with sudo)
     python3 beeplearn.py --file day.wav --chirps 4 --interval-minutes 15 --no-apply
 
 Prints a short report, or one JSON object with --json:
@@ -128,7 +129,10 @@ def monitor_running():
 
 
 def systemctl(action):
-    r = subprocess.run(["systemctl", action, "aed-monitor"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    cmd = ["systemctl", action, "aed-monitor"]
+    if os.geteuid() != 0:
+        cmd = ["sudo"] + cmd                            # asks for the password if needed
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if r.returncode:
         print("Could not %s the monitor: %s" % (action, r.stdout.decode(errors="replace").strip()))
     return r.returncode == 0
@@ -159,18 +163,39 @@ def save_settings(settings):
     return True
 
 
+def use_callers_sound_names():
+    """Under sudo, ALSA looks in /root/.asoundrc and cannot find names like mic_plug from the user's own file."""
+    user = os.environ.get("SUDO_USER")
+    if os.geteuid() == 0 and user:
+        import pwd
+        try:
+            os.environ["HOME"] = pwd.getpwnam(user).pw_dir
+        except KeyError:
+            pass
+
+
+def mic_works(device):
+    r = subprocess.run(["arecord", "-q", "-D", device, "-f", "S16_LE", "-r", str(RATE), "-c", "1", "-t", "raw", "-d", "1"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    return r.returncode == 0, r.stderr.decode(errors="replace").strip().splitlines()[-1:] or [""]
+
+
 def listen(minutes, device):
-    """Record from the microphone (the monitor is paused meanwhile). Stops early on 'stop' + Enter or Ctrl+C."""
+    """Record from the microphone. A shared microphone (like mic_plug) is used while the monitor keeps
+    running; only when the microphone is busy is the monitor paused. Stops early on 'stop' + Enter or Ctrl+C."""
+    use_callers_sound_names()
     os.makedirs(os.path.join(beepcal.HERE, "data"), exist_ok=True)
     path = os.path.join(beepcal.HERE, "data", "beeplearn_%s.raw" % time.strftime("%Y%m%d-%H%M%S"))
-    paused = monitor_running()
-    if paused:
-        if os.geteuid() != 0:
-            sys.exit("The monitor is using the microphone. Run this with sudo, so it can pause the monitor:\n"
-                     "  sudo python3 beeplearn.py --listen %g" % minutes)
-        print("Pausing the monitor while listening (it starts again by itself afterwards) ...")
-        systemctl("stop")
+    ok, err = mic_works(device)
+    paused = False
+    if ok:
+        print("The microphone is shared: the monitor keeps running while this listens.")
+    elif monitor_running() and "busy" in err[0].lower():
+        print("The microphone is busy: pausing the monitor while listening (it starts again by itself afterwards) ...")
+        paused = systemctl("stop")
         time.sleep(2)                                   # let it release the microphone
+    else:
+        sys.exit("Could not record from '%s': %s" % (device, err[0]))
     try:
         beepcal.record(device, RATE, minutes * 60, path)
     finally:
