@@ -39,7 +39,7 @@ def make_sound(path, minutes, interval_min, chirps=6, gap=1.6, seed=1, others=8)
     np.clip(x, -32767, 32767).astype("<i2").tofile(path)
 
 
-def make_like_the_cabinet(path, minutes, interval_min, seed=3, junk_every_min=0):
+def make_like_the_cabinet(path, minutes, interval_min, seed=3, junk_every_min=0, junk_in_bursts=False, weak_first=False):
     """What the cabinet really recorded (2026-12-08): a very quiet microphone (noise rms about 4), 6 chirps
     10 s apart (one burst lasts 50 s), starting near 1900-2200 Hz and rising, some ending in an echo at a lower
     pitch, and many faint hiss blips at every pitch."""
@@ -53,8 +53,13 @@ def make_like_the_cabinet(path, minutes, interval_min, seed=3, junk_every_min=0)
         i = int(t0 * RATE)
         x[i:i + n] += amp * np.sin(2 * np.pi * (f0 * tt + (f1 - f0) * tt * tt / (2 * d))) * np.hanning(n)
 
-    for b in range(40, total - 60, int(interval_min * 60)):
+    for n, b in enumerate(range(40, total - 60, int(interval_min * 60))):
+        if junk_in_bursts:                               # faint sounds of about the same pitch around the chirps
+            for t in rng.uniform(b - 5, b + 55, 5):
+                tone(t, 2150, 2150, 0.06, 40)
         for k in range(6):
+            if weak_first and n == 0 and k % 2:          # the first burst: only 3 chirps loud enough
+                continue
             t = b + k * 10
             tone(t, rng.uniform(1900, 2200), 3300, 0.12, 110)
             if k % 2:
@@ -73,7 +78,7 @@ def run_learn(path, **rule):
     floor, events = beepcal.analyse(pcm, lo=800)
     total = pcm.n / float(RATE)
     pcm.close()
-    return beeplearn.learn(floor, events, total, **rule)
+    return beeplearn.learn(floor, events, total, path=path, **rule)
 
 
 class AnalysisTests(unittest.TestCase):
@@ -118,6 +123,15 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual((r["bursts"], r["interval_minutes_heard"], r["missed"]), (3, 30.0, 0))
         self.assertGreater(r["settings"]["loud_x"], 5)
 
+    def test_faint_sounds_inside_bursts_do_not_lower_the_settings(self):
+        p = os.path.join(self.dir, "inside.raw")                 # third real run: 2 of 4 bursts, loudness 2.5x
+        make_like_the_cabinet(p, 64, 30, junk_every_min=5, junk_in_bursts=True, weak_first=True)
+        r = run_learn(p, chirps=6, burst_seconds=60, interval_minutes=30)
+        self.assertTrue(r["ok"] and r["apply"], r["message"])
+        self.assertEqual(r["bursts"], 3)                         # the first one has only 3 chirps, still counted
+        self.assertGreater(r["settings"]["loud_x"], 5)
+        self.assertLessEqual(r["false_per_hour"], 1)
+
     def test_margin_leaves_room_either_side(self):
         s = {"freq_min": 1800, "freq_max": 3200, "snr": 20.0, "loud_x": 10.0, "sweep": 500, "max_len": 0.3}
         self.assertEqual(beeplearn.widen(s, 0.1), {"freq_min": 1700, "freq_max": 3300, "snr": 18.0, "loud_x": 9.0,
@@ -158,6 +172,71 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(out.returncode, 1)
         self.assertFalse(r["apply"])
         self.assertIn("Too little sound", r["message"])
+
+
+class SameAsTheMonitorTests(unittest.TestCase):
+    """beepsim must judge exactly like the monitor: run aedmon's real audio loop on a sound file (instead of the
+    microphone) and compare the beeps it accepts with beepsim's, for several settings."""
+
+    def real_monitor(self, path, audio):
+        import io
+        import aedmon
+
+        class Stop(BaseException):
+            pass
+        data = open(path, "rb").read()
+
+        class Proc:
+            def __init__(self, *a, **k):
+                self.stdout = io.BytesIO(data)
+
+            def kill(self):
+                pass
+
+            def wait(self):
+                pass
+
+        class Fake:
+            pass
+        f = Fake()
+        f.cfg = {"audio": dict(audio, enabled=True, device="test")}
+        f.audio_restart, f.children, f.beeps, f.audio_tap = threading.Event(), {}, [], None
+        f.clear_notice = lambda *a: None
+
+        def end(*a):                                  # the sound file is finished
+            raise Stop()
+        f.set_notice = end
+        got = []
+        f._store_beep = lambda cur, last, rate, kind="": got.append((round(cur["a0"], 4), kind))
+        f._log_beep = aedmon.Monitor._log_beep.__get__(f)
+        f._rescan = aedmon.Monitor._rescan
+        f._found = lambda ev, tn, last, rate, kind: got.append((round(ev["a0"], 4), kind))
+        orig = aedmon.subprocess.Popen
+        aedmon.subprocess.Popen = Proc
+        try:
+            aedmon.Monitor._audio_loop(f)
+        except Stop:
+            pass
+        finally:
+            aedmon.subprocess.Popen = orig
+        return [t for t, kind in got if kind == ""]   # "rhythm"/"backfill" second looks only add beeps
+
+    def test_same_beeps_as_the_monitor(self):
+        import beepsim
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, "x.raw")
+            make_like_the_cabinet(p, 12, 5, junk_every_min=3, junk_in_bursts=True)
+            for a in ({"freq_min": 1800, "freq_max": 3150, "snr": 6, "sweep": 250, "loud_x": 1.5, "min_rms": 50, "max_len": 0.4},
+                      {"freq_min": 1600, "freq_max": 3500, "snr": 30, "sweep": 0, "loud_x": 5, "min_rms": 20, "max_len": 0.33},
+                      {"freq_min": 1600, "freq_max": 3600, "snr": 20, "sweep": 300, "loud_x": 3, "min_rms": 10, "max_len": 0.5},
+                      {"freq_min": 800, "freq_max": 3900, "snr": 3, "sweep": 0, "loud_x": 1.5, "min_rms": 0, "max_len": 1.0}):
+                real = self.real_monitor(p, a)
+                sim = [round(b["a0"], 4) for b in beepsim.simulate(p, a)]
+                self.assertEqual(real, sim, a)
+            self.assertGreater(len(sim), 10)
+        finally:
+            shutil.rmtree(d)
 
 
 class LearnCommandTests(AgentCase):
@@ -210,13 +289,14 @@ class LearnCommandTests(AgentCase):
         self.assertIn(self.cmd()["state"], ("delivered", "done"))
         self.agent.learn_thread.join(120)
         self.assertEqual(fed, [30 * 0.01])
-        self.assertEqual(self.mon.updates[-1]["audio"]["max_len"], 0.33)        # 0.3 s + 10% margin
+        self.assertTrue(0.25 <= self.mon.updates[-1]["audio"]["max_len"] <= 1.1)
         self.assertEqual(self.mon.cfg["audio"]["freq_max"], self.mon.updates[-1]["audio"]["freq_max"])
         self.poll()
         c = self.cmd()
         self.assertEqual(c["state"], "done", c["result"])
         self.assertIn("Heard 4 bursts", c["result"])
         self.assertTrue(c["result"].endswith("Applied."))
+        self.assertIn("catches 24 of 24 chirps, 0 false beeps", c["result"])   # checked with the monitor's detector
         self.assertNotIn("learn", self.agent.state)
         self.assertEqual([f for f in os.listdir(self.tmp.name) if f.startswith("beeplearn_")], [])   # sound deleted
         self.poll()
