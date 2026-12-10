@@ -233,20 +233,47 @@ def save_to_monitor(p):
 
 PAGE = b"""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>AED camera test</title>
+
 <style>
-body{margin:0;background:#111;color:#ddd;font:15px sans-serif}
-.wrap{display:flex;flex-wrap:wrap;gap:12px;padding:10px}
-.pic{flex:1 1 420px;text-align:center}.frame{position:relative;display:inline-block;max-width:100%;touch-action:none}.pic img{display:block;max-width:100%;border:2px solid #444;background:#000}.detect-box{position:absolute;left:40%;top:30%;width:20%;height:20%;border:3px solid #ffdf00;box-sizing:border-box;cursor:move;touch-action:none;background:rgba(255,223,0,.08)}.detect-box:after{content:"";position:absolute;width:18px;height:18px;right:-9px;bottom:-9px;background:#ffdf00;border:2px solid #111;box-sizing:border-box;cursor:nwse-resize}.roi-help{color:#ffdf00;font-size:13px}
-.ctl{flex:1 1 340px;max-width:520px}
-fieldset{border:1px solid #444;margin:0 0 8px;padding:6px 10px}legend{color:#8cf}
-label{display:inline-block;margin:3px 10px 3px 0;white-space:nowrap}
-input[type=number]{width:72px;background:#222;color:#eee;border:1px solid #555;padding:2px}
-select{background:#222;color:#eee;border:1px solid #555;padding:2px}
-button{background:#2a6;color:#fff;border:0;padding:8px 14px;margin:3px 4px 3px 0;font-size:15px;border-radius:4px}
-button.g{background:#555}
-#msg{min-height:1.4em;color:#fc6}#st{color:#9d9}small{color:#999}code{word-break:break-all;color:#aaa;font-size:12px}
+:root{color-scheme:dark;--bg:#08111f;--panel:#101d30;--panel2:#14243a;--line:#263b55;--muted:#91a5bc;--text:#eaf2fb;--cyan:#54d6c8;--blue:#6ca8ff;--amber:#f5c56a;--red:#ff7777}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 15% 0%,#17334a 0,transparent 42%),linear-gradient(145deg,#07101d,#0b1728 55%,#101b2b);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;min-height:100vh}
+.topbar{padding:22px clamp(16px,4vw,42px) 18px;border-bottom:1px solid rgba(145,165,188,.16);background:rgba(7,16,29,.55)}
+.brand{display:flex;align-items:center;gap:12px;max-width:1500px;margin:auto}
+.brand-mark{width:42px;height:42px;border-radius:13px;background:linear-gradient(135deg,#42d6c5,#3679c9);display:grid;place-items:center;color:#061624;font-weight:900;font-size:20px;box-shadow:0 8px 28px #32b9b033}
+.brand h1{font-size:19px;line-height:1.2;margin:0;font-weight:750;letter-spacing:.01em}
+.brand p{margin:4px 0 0;color:var(--muted);font-size:12px}
+.wrap{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(340px,.9fr);align-items:start;gap:18px;padding:22px clamp(12px,3vw,34px) 38px;max-width:1580px;margin:auto}
+.pic,.ctl{min-width:0;background:linear-gradient(160deg,rgba(20,36,58,.96),rgba(13,26,43,.96));border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:0 18px 50px #0004}
+.pic{position:sticky;top:14px}
+#st{display:flex;align-items:center;gap:8px;color:#9ce8d9;font-size:13px;font-weight:650;padding:0 0 14px}
+.frame{position:relative;display:block;width:100%;max-width:100%;border:1px solid #35516c;border-radius:13px;overflow:hidden;background:#02060c;touch-action:none;box-shadow:0 12px 34px #0006}
+.pic img{display:block;width:100%;max-width:100%;height:auto;min-height:220px;object-fit:contain;background:#02060c}
+.detect-box{position:absolute;left:40%;top:30%;width:20%;height:20%;border:2px solid #ffd45f;box-sizing:border-box;cursor:move;touch-action:none;background:rgba(255,212,95,.10);box-shadow:0 0 0 1px #1118,0 0 18px #ffd45f44}
+.detect-box:after{content:"";position:absolute;width:20px;height:20px;right:-8px;bottom:-8px;background:#ffd45f;border:2px solid #172235;border-radius:5px;box-sizing:border-box;cursor:nwse-resize}
+.roi-help{color:#eacb83;font-size:12px;margin:12px 0}
+a{color:#7cc9ff;text-decoration:none}a:hover{text-decoration:underline}
+.ctl{display:grid;gap:12px}
+fieldset{border:1px solid var(--line);border-radius:13px;margin:0;padding:13px 14px 14px;background:rgba(6,16,29,.35);min-width:0}
+legend{color:var(--cyan);font-size:12px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;padding:0 7px}
+label{display:inline-flex;align-items:center;gap:6px;margin:5px 12px 5px 0;color:#c7d6e7;font-size:13px;white-space:nowrap}
+input[type=number],select{background:#091626;color:var(--text);border:1px solid #344b65;border-radius:7px;padding:7px 8px;outline:none}
+input[type=number]{width:82px}input:focus,select:focus{border-color:var(--cyan);box-shadow:0 0 0 2px #54d6c822}
+input[type=checkbox]{accent-color:var(--cyan);width:15px;height:15px}
+button{background:linear-gradient(135deg,#20a995,#2584a8);color:#041b25;border:0;padding:9px 14px;margin:5px 6px 3px 0;font-size:13px;font-weight:750;border-radius:8px;cursor:pointer;box-shadow:0 5px 15px #0003;transition:transform .15s,filter .15s}
+button:hover{filter:brightness(1.12);transform:translateY(-1px)}button:disabled{opacity:.4;cursor:not-allowed;transform:none}
+button.g{background:#253b55;color:#dceafa;border:1px solid #3a5573;box-shadow:none}
+#msg,#boxMsg{min-height:1.5em;color:var(--amber);font-size:12px}
+#prediction{padding:11px 12px;border-radius:9px;background:#091a2a;border:1px solid #29435b;color:#e6f4ff;font-weight:700;margin:8px 0;font-size:14px}
+#learnMsg{color:#a9bed3;font-size:12px;margin:8px 0}
+small{display:block;color:var(--muted);font-size:11px;line-height:1.5;margin-top:8px}
+code{display:block;word-break:break-all;color:#a9bed3;font-size:11px;background:#081321;border-radius:7px;padding:9px;margin-top:5px}
+#ratio{color:var(--muted);margin-left:5px}
+#saveBox{margin-top:4px}
+@media(max-width:900px){.wrap{grid-template-columns:1fr}.pic{position:static}.ctl{max-width:none}}
+@media(max-width:520px){.topbar{padding:16px}.wrap{padding:12px;gap:12px}.pic,.ctl{padding:13px;border-radius:14px}fieldset{padding:11px}.brand h1{font-size:17px}.pic img{min-height:170px}}
 </style>
-<body><div class=wrap>
+<body><header class=topbar><div class=brand><div class=brand-mark>A</div><div><h1>AED Camera Studio</h1><p>Live camera setup / ZOLL window learning / local-only training</p></div></div></header><div class=wrap>
 <div class=pic><div id=st>Starting...</div><div class=frame id=frame><img id=im alt="live picture"><div class=detect-box id=detectBox title="Drag to move; drag yellow corner to resize"></div></div><br><p class=roi-help>Yellow square = AED status-window detection area. Drag inside to move; drag the yellow corner to resize.</p><button id=saveBox>Save detection square</button><span id=boxMsg></span><br>
 <a style="color:#8cf" href="/snap.jpg" download="aed_snapshot.jpg">Save one photo</a>
 <p><small>Command:</small><br><code id=cmd></code></p></div>
