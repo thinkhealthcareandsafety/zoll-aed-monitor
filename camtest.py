@@ -282,12 +282,12 @@ code{display:block;word-break:break-all;color:#a9bed3;font-size:11px;background:
 <label><input type=checkbox id=autoDetect> Auto-detect every 2 seconds</label>
 <div id=prediction>Model: not checked yet</div>
 <button id=checkNow class=g>Check now</button>
-<button id=acceptGuess disabled>Correct — save this guess</button><br>
+<button id=acceptGuess disabled>Correct - save this guess</button><br>
 <label>Actual window shows:
 <select id=actualLabel><option value=tick>Green tick</option><option value=x>Red cross</option><option value=blank>Neither / blank</option></select></label>
 <button id=saveActual>Save correction / teach model</button>
 <div id=learnMsg>Training examples stay on this Pi. The model needs at least 5 examples of two or more labels before it can train.</div>
-<small>Experimental camera interpretation only — it does not verify AED readiness. Always follow the AED manufacturer-prescribed checks.</small>
+<small>Experimental camera interpretation only - it does not verify AED readiness. Always follow the AED manufacturer-prescribed checks.</small>
 </fieldset>
 <fieldset><legend>Size</legend>
 <select id=preset><option value="">Presets (width x height)</option>
