@@ -226,7 +226,7 @@ PAGE = b"""<!doctype html><meta charset=utf-8><meta name=viewport content="width
 <style>
 body{margin:0;background:#111;color:#ddd;font:15px sans-serif}
 .wrap{display:flex;flex-wrap:wrap;gap:12px;padding:10px}
-.pic{flex:1 1 420px;text-align:center}.pic img{max-width:100%;border:2px solid #444;background:#000}
+.pic{flex:1 1 420px;text-align:center}.frame{position:relative;display:inline-block;max-width:100%;touch-action:none}.pic img{display:block;max-width:100%;border:2px solid #444;background:#000}.detect-box{position:absolute;left:40%;top:30%;width:20%;height:20%;border:3px solid #ffdf00;box-sizing:border-box;cursor:move;touch-action:none;background:rgba(255,223,0,.08)}.detect-box:after{content:"";position:absolute;width:18px;height:18px;right:-9px;bottom:-9px;background:#ffdf00;border:2px solid #111;box-sizing:border-box;cursor:nwse-resize}.roi-help{color:#ffdf00;font-size:13px}
 .ctl{flex:1 1 340px;max-width:520px}
 fieldset{border:1px solid #444;margin:0 0 8px;padding:6px 10px}legend{color:#8cf}
 label{display:inline-block;margin:3px 10px 3px 0;white-space:nowrap}
@@ -237,7 +237,7 @@ button.g{background:#555}
 #msg{min-height:1.4em;color:#fc6}#st{color:#9d9}small{color:#999}code{word-break:break-all;color:#aaa;font-size:12px}
 </style>
 <body><div class=wrap>
-<div class=pic><div id=st>Starting...</div><img id=im alt="live picture"><br>
+<div class=pic><div id=st>Starting...</div><div class=frame id=frame><img id=im alt="live picture"><div class=detect-box id=detectBox title="Drag to move; drag yellow corner to resize"></div></div><br><p class=roi-help>Yellow square = AED status-window detection area. Drag inside to move; drag the yellow corner to resize.</p><button id=saveBox>Save detection square</button><span id=boxMsg></span><br>
 <a style="color:#8cf" href="/snap.jpg" download="aed_snapshot.jpg">Save one photo</a>
 <p><small>Command:</small><br><code id=cmd></code></p></div>
 <div class=ctl>
@@ -280,13 +280,32 @@ $('apply').onclick=async()=>{$('msg').textContent='Restarting the camera...';con
 $('reset').onclick=async()=>{$('msg').textContent='Restarting the camera...';const j=await post('/api/params',{reset:true});
  $('msg').textContent=j.error||'Defaults applied.';if(j.params)fill(j.params);reload()};
 $('save').onclick=async()=>{const j=await post('/api/save',read());$('msg').textContent=j.error?j.error:'Saved ('+j.result+'). Now start or restart the monitor: sudo systemctl start aed-monitor'};
+let detect={x:.4,y:.3,w:.2,h:.2},drag=null;
+function drawBox(){const b=$('detectBox');b.style.left=(detect.x*100)+'%';b.style.top=(detect.y*100)+'%';b.style.width=(detect.w*100)+'%';b.style.height=(detect.h*100)+'%'}
+function point(e){const r=$('im').getBoundingClientRect();return {x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))}}
+$('detectBox').addEventListener('pointerdown',e=>{e.preventDefault();const p=point(e),b=$('detectBox').getBoundingClientRect();const resize=e.clientX>b.right-22&&e.clientY>b.bottom-22;drag={resize,dx:p.x-detect.x,dy:p.y-detect.y};$('detectBox').setPointerCapture(e.pointerId)});
+$('detectBox').addEventListener('pointermove',e=>{if(!drag)return;const p=point(e);if(drag.resize){detect.w=Math.max(.05,Math.min(1-detect.x,p.x-detect.x));detect.h=Math.max(.05,Math.min(1-detect.y,p.y-detect.y))}else{detect.x=Math.max(0,Math.min(1-detect.w,p.x-drag.dx));detect.y=Math.max(0,Math.min(1-detect.h,p.y-drag.dy))}drawBox()});
+$('detectBox').addEventListener('pointerup',()=>drag=null);$('detectBox').addEventListener('pointercancel',()=>drag=null);
+$('saveBox').onclick=async()=>{const j=await post('/api/box',detect);$('boxMsg').textContent=j.error||' Saved for ZOLL training.'};
 async function tick(){try{const i=await(await fetch('/info')).json();
  $('st').textContent=(i.alive?'Live  |  ':'CAMERA STOPPED  |  ')+i.fps+' fps  |  '+i.params.width+'x'+i.params.height+'  |  '+i.kb+' KB/picture  |  stops in '+i.left+' min'+(i.error?'  |  '+i.error:'');
  $('cmd').textContent=i.cmd}catch(e){$('st').textContent='Stopped.'}}
-(async()=>{const m=await(await fetch('/api/choices')).json();
+(async()=>{try{const b=await(await fetch('/api/box')).json();if(b.box&&b.box.length===4)detect={x:b.box[0],y:b.box[1],w:b.box[2],h:b.box[3]}}catch(e){}drawBox();const m=await(await fetch('/api/choices')).json();
  for(const k of S){$(k).innerHTML=m[k].map(v=>'<option>'+v+'</option>').join('')}
  const i=await(await fetch('/info')).json();fill(i.params);reload();tick();setInterval(tick,2000)})();
 </script>"""
+
+
+def _read_box():
+    path = os.path.join(HERE, "data", "zoll", "box.json")
+    try:
+        with open(path) as f:
+            box = json.load(f).get("box")
+        if isinstance(box, list) and len(box) == 4:
+            return box
+    except (OSError, ValueError):
+        pass
+    return [0.4, 0.3, 0.2, 0.2]
 
 
 def make_handler(state, password):
@@ -329,6 +348,8 @@ def make_handler(state, password):
                     self._json(info(state))
                 elif p == "/api/choices":
                     self._json(CHOICES)
+                elif p == "/api/box":
+                    self._json({"box": _read_box()})
                 elif p == "/snap.jpg":
                     cam = state.cam
                     with cam.cond:
@@ -360,7 +381,30 @@ def make_handler(state, password):
                 except ValueError:
                     self._json({"error": "bad request"})
                     return
-                if self.path == "/api/params":
+                if self.path == "/api/box":
+                    try:
+                        vals = [float(raw[k]) for k in ("x", "y", "w", "h")]
+                        x, y, w, h = vals
+                        if not (0 <= x <= 1 and 0 <= y <= 1 and 0.05 <= w <= 1 and 0.05 <= h <= 1 and x + w <= 1 and y + h <= 1):
+                            raise ValueError
+                        folder = os.path.join(HERE, "data", "zoll")
+                        os.makedirs(folder, exist_ok=True)
+                        path = os.path.join(folder, "box.json")
+                        old = {}
+                        try:
+                            with open(path) as f:
+                                old = json.load(f)
+                        except (OSError, ValueError):
+                            pass
+                        old.update({"box": vals, "how": "adjusted in live camera preview", "time": time.strftime("%Y-%m-%d %H:%M:%S")})
+                        tmp = path + ".tmp"
+                        with open(tmp, "w") as f:
+                            json.dump(old, f, indent=2)
+                        os.replace(tmp, path)
+                        self._json({"ok": True})
+                    except (KeyError, TypeError, ValueError):
+                        self._json({"error": "Invalid square. Keep it inside the picture and at least 5% wide and high."})
+                elif self.path == "/api/params":
                     if raw.get("reset"):
                         p, err = dict(defaults), None
                     else:
