@@ -20,6 +20,7 @@ import argparse
 import base64
 import hmac
 import http.server
+import io
 import json
 import os
 import secrets
@@ -31,6 +32,15 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "aedmon_config.json")
+ZOLL_DIR = os.path.join(HERE, "data", "zoll")
+TRAIN_DIR = os.path.join(ZOLL_DIR, "train")
+MODEL_PATH = os.path.join(ZOLL_DIR, "model.json")
+try:
+    from PIL import Image
+    from zollwindow import box_pixels, classify, features, valid_model
+except ImportError:
+    Image = None
+    box_pixels = classify = features = valid_model = None
 
 CHOICES = {
     "awb": ["auto", "incandescent", "tungsten", "fluorescent", "indoor", "daylight", "cloudy"],
@@ -226,7 +236,7 @@ PAGE = b"""<!doctype html><meta charset=utf-8><meta name=viewport content="width
 <style>
 body{margin:0;background:#111;color:#ddd;font:15px sans-serif}
 .wrap{display:flex;flex-wrap:wrap;gap:12px;padding:10px}
-.pic{flex:1 1 420px;text-align:center}.pic img{max-width:100%;border:2px solid #444;background:#000}
+.pic{flex:1 1 420px;text-align:center}.frame{position:relative;display:inline-block;max-width:100%;touch-action:none}.pic img{display:block;max-width:100%;border:2px solid #444;background:#000}.detect-box{position:absolute;left:40%;top:30%;width:20%;height:20%;border:3px solid #ffdf00;box-sizing:border-box;cursor:move;touch-action:none;background:rgba(255,223,0,.08)}.detect-box:after{content:"";position:absolute;width:18px;height:18px;right:-9px;bottom:-9px;background:#ffdf00;border:2px solid #111;box-sizing:border-box;cursor:nwse-resize}.roi-help{color:#ffdf00;font-size:13px}
 .ctl{flex:1 1 340px;max-width:520px}
 fieldset{border:1px solid #444;margin:0 0 8px;padding:6px 10px}legend{color:#8cf}
 label{display:inline-block;margin:3px 10px 3px 0;white-space:nowrap}
@@ -237,10 +247,21 @@ button.g{background:#555}
 #msg{min-height:1.4em;color:#fc6}#st{color:#9d9}small{color:#999}code{word-break:break-all;color:#aaa;font-size:12px}
 </style>
 <body><div class=wrap>
-<div class=pic><div id=st>Starting...</div><img id=im alt="live picture"><br>
+<div class=pic><div id=st>Starting...</div><div class=frame id=frame><img id=im alt="live picture"><div class=detect-box id=detectBox title="Drag to move; drag yellow corner to resize"></div></div><br><p class=roi-help>Yellow square = AED status-window detection area. Drag inside to move; drag the yellow corner to resize.</p><button id=saveBox>Save detection square</button><span id=boxMsg></span><br>
 <a style="color:#8cf" href="/snap.jpg" download="aed_snapshot.jpg">Save one photo</a>
 <p><small>Command:</small><br><code id=cmd></code></p></div>
 <div class=ctl>
+<fieldset><legend>ZOLL learning mode</legend>
+<label><input type=checkbox id=autoDetect> Auto-detect every 2 seconds</label>
+<div id=prediction>Model: not checked yet</div>
+<button id=checkNow class=g>Check now</button>
+<button id=acceptGuess disabled>Correct — save this guess</button><br>
+<label>Actual window shows:
+<select id=actualLabel><option value=tick>Green tick</option><option value=x>Red cross</option><option value=blank>Neither / blank</option></select></label>
+<button id=saveActual>Save correction / teach model</button>
+<div id=learnMsg>Training examples stay on this Pi. The model needs at least 5 examples of two or more labels before it can train.</div>
+<small>Experimental camera interpretation only — it does not verify AED readiness. Always follow the AED manufacturer-prescribed checks.</small>
+</fieldset>
 <fieldset><legend>Size</legend>
 <select id=preset><option value="">Presets (width x height)</option>
 <option>320x240</option><option>640x480</option><option>800x600</option><option>1024x768</option>
@@ -280,13 +301,41 @@ $('apply').onclick=async()=>{$('msg').textContent='Restarting the camera...';con
 $('reset').onclick=async()=>{$('msg').textContent='Restarting the camera...';const j=await post('/api/params',{reset:true});
  $('msg').textContent=j.error||'Defaults applied.';if(j.params)fill(j.params);reload()};
 $('save').onclick=async()=>{const j=await post('/api/save',read());$('msg').textContent=j.error?j.error:'Saved ('+j.result+'). Now start or restart the monitor: sudo systemctl start aed-monitor'};
+let detect={x:.4,y:.3,w:.2,h:.2},drag=null;
+function drawBox(){const b=$('detectBox');b.style.left=(detect.x*100)+'%';b.style.top=(detect.y*100)+'%';b.style.width=(detect.w*100)+'%';b.style.height=(detect.h*100)+'%'}
+function point(e){const r=$('im').getBoundingClientRect();return {x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))}}
+$('detectBox').addEventListener('pointerdown',e=>{e.preventDefault();const p=point(e),b=$('detectBox').getBoundingClientRect();const resize=e.clientX>b.right-22&&e.clientY>b.bottom-22;drag={resize,dx:p.x-detect.x,dy:p.y-detect.y};$('detectBox').setPointerCapture(e.pointerId)});
+$('detectBox').addEventListener('pointermove',e=>{if(!drag)return;const p=point(e);if(drag.resize){detect.w=Math.max(.05,Math.min(1-detect.x,p.x-detect.x));detect.h=Math.max(.05,Math.min(1-detect.y,p.y-detect.y))}else{detect.x=Math.max(0,Math.min(1-detect.w,p.x-drag.dx));detect.y=Math.max(0,Math.min(1-detect.h,p.y-drag.dy))}drawBox()});
+$('detectBox').addEventListener('pointerup',()=>drag=null);$('detectBox').addEventListener('pointercancel',()=>drag=null);
+$('saveBox').onclick=async()=>{const j=await post('/api/box',detect);$('boxMsg').textContent=j.error||' Saved for ZOLL training.'};
+let lastPrediction=null,predicting=false;
+function showPrediction(j){lastPrediction=j;const names={tick:'GREEN TICK',x:'RED CROSS',blank:'BLANK / NEITHER',unclear:'UNCERTAIN'};$('prediction').textContent=j.error?'Model: '+j.error:'Model: '+(names[j.label]||j.label)+' | confidence '+j.confidence;$('acceptGuess').disabled=!['tick','x','blank'].includes(j.label)}
+async function predict(){if(predicting)return;predicting=true;try{showPrediction(await(await fetch('/api/predict')).json())}catch(e){$('prediction').textContent='Prediction unavailable: '+e}finally{predicting=false}}
+async function teach(label){$('learnMsg').textContent='Saving labelled photo...';try{const j=await post('/api/teach',{label});if(j.error){$('learnMsg').textContent=j.error;return}$('learnMsg').textContent='Saved '+label+' example. Counts: '+JSON.stringify(j.counts)+'. '+j.message;if(j.trained)await predict()}catch(e){$('learnMsg').textContent='Could not save: '+e}}
+$('checkNow').onclick=predict;
+$('acceptGuess').onclick=()=>{if(lastPrediction&&['tick','x','blank'].includes(lastPrediction.label))teach(lastPrediction.label)};
+$('saveActual').onclick=()=>teach($('actualLabel').value);
+$('autoDetect').onchange=()=>{if($('autoDetect').checked)predict()};
+setInterval(()=>{if($('autoDetect').checked)predict()},2500);
 async function tick(){try{const i=await(await fetch('/info')).json();
  $('st').textContent=(i.alive?'Live  |  ':'CAMERA STOPPED  |  ')+i.fps+' fps  |  '+i.params.width+'x'+i.params.height+'  |  '+i.kb+' KB/picture  |  stops in '+i.left+' min'+(i.error?'  |  '+i.error:'');
  $('cmd').textContent=i.cmd}catch(e){$('st').textContent='Stopped.'}}
-(async()=>{const m=await(await fetch('/api/choices')).json();
+(async()=>{try{const b=await(await fetch('/api/box')).json();if(b.box&&b.box.length===4)detect={x:b.box[0],y:b.box[1],w:b.box[2],h:b.box[3]}}catch(e){}drawBox();const m=await(await fetch('/api/choices')).json();
  for(const k of S){$(k).innerHTML=m[k].map(v=>'<option>'+v+'</option>').join('')}
  const i=await(await fetch('/info')).json();fill(i.params);reload();tick();setInterval(tick,2000)})();
 </script>"""
+
+
+def _read_box():
+    path = os.path.join(HERE, "data", "zoll", "box.json")
+    try:
+        with open(path) as f:
+            box = json.load(f).get("box")
+        if isinstance(box, list) and len(box) == 4:
+            return box
+    except (OSError, ValueError):
+        pass
+    return [0.4, 0.3, 0.2, 0.2]
 
 
 def make_handler(state, password):
@@ -329,6 +378,10 @@ def make_handler(state, password):
                     self._json(info(state))
                 elif p == "/api/choices":
                     self._json(CHOICES)
+                elif p == "/api/box":
+                    self._json({"box": _read_box()})
+                elif p == "/api/predict":
+                    self._json(self._predict())
                 elif p == "/snap.jpg":
                     cam = state.cam
                     with cam.cond:
@@ -360,7 +413,36 @@ def make_handler(state, password):
                 except ValueError:
                     self._json({"error": "bad request"})
                     return
-                if self.path == "/api/params":
+                if self.path == "/api/teach":
+                    label = raw.get("label")
+                    if label not in ("tick", "x", "blank"):
+                        self._json({"error": "Choose tick, x, or blank."})
+                        return
+                    self._json(self._teach(label))
+                elif self.path == "/api/box":
+                    try:
+                        vals = [float(raw[k]) for k in ("x", "y", "w", "h")]
+                        x, y, w, h = vals
+                        if not (0 <= x <= 1 and 0 <= y <= 1 and 0.05 <= w <= 1 and 0.05 <= h <= 1 and x + w <= 1 and y + h <= 1):
+                            raise ValueError
+                        folder = os.path.join(HERE, "data", "zoll")
+                        os.makedirs(folder, exist_ok=True)
+                        path = os.path.join(folder, "box.json")
+                        old = {}
+                        try:
+                            with open(path) as f:
+                                old = json.load(f)
+                        except (OSError, ValueError):
+                            pass
+                        old.update({"box": vals, "how": "adjusted in live camera preview", "time": time.strftime("%Y-%m-%d %H:%M:%S")})
+                        tmp = path + ".tmp"
+                        with open(tmp, "w") as f:
+                            json.dump(old, f, indent=2)
+                        os.replace(tmp, path)
+                        self._json({"ok": True})
+                    except (KeyError, TypeError, ValueError):
+                        self._json({"error": "Invalid square. Keep it inside the picture and at least 5% wide and high."})
+                elif self.path == "/api/params":
                     if raw.get("reset"):
                         p, err = dict(defaults), None
                     else:
@@ -378,6 +460,51 @@ def make_handler(state, password):
                     self._send(404, "text/plain", b"not found")
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 pass
+
+        def _current_crop(self):
+            if Image is None or features is None:
+                raise RuntimeError("Install Pillow and numpy: sudo apt install -y python3-pil python3-numpy")
+            cam = state.cam
+            with cam.cond:
+                jpg = cam.frame
+            if jpg is None:
+                raise RuntimeError("No camera picture is available yet.")
+            with Image.open(io.BytesIO(jpg)) as im:
+                picture = im.convert("RGB")
+            return picture.crop(box_pixels(_read_box(), picture.size))
+
+        def _predict(self):
+            if Image is None or features is None:
+                return {"error": "Pillow/numpy or zollwindow.py is unavailable."}
+            try:
+                with open(MODEL_PATH) as f:
+                    model = json.load(f)
+                if not valid_model(model):
+                    return {"error": "No trained model yet. Save examples, then collect at least 5 per label."}
+                lab, confidence = classify(model, features(self._current_crop()))
+                return {"label": lab, "confidence": confidence}
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:
+                return {"error": str(e)}
+
+        def _teach(self, label):
+            try:
+                crop = self._current_crop()
+                folder = os.path.join(TRAIN_DIR, label)
+                os.makedirs(folder, exist_ok=True)
+                stamp = time.strftime("%Y%m%d-%H%M%S") + "-%03d" % (int(time.time() * 1000) % 1000)
+                crop.save(os.path.join(folder, stamp + ".png"))
+                counts = {}
+                for lab in ("tick", "x", "blank"):
+                    d = os.path.join(TRAIN_DIR, lab)
+                    counts[lab] = len([n for n in os.listdir(d) if n.lower().endswith(".png")]) if os.path.isdir(d) else 0
+                if sum(1 for n in counts.values() if n >= 5) < 2:
+                    return {"ok": True, "counts": counts, "message": "Need at least 5 saved examples in each of at least two labels before retraining."}
+                fit = subprocess.run([sys.executable, os.path.join(HERE, "zolltrain.py"), "fit"], capture_output=True, text=True, timeout=90)
+                if fit.returncode:
+                    return {"ok": True, "counts": counts, "message": "Photo saved; retraining did not complete: " + (fit.stderr or fit.stdout)[-900:]}
+                return {"ok": True, "trained": True, "counts": counts, "message": "Model retrained successfully from the saved examples."}
+            except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+                return {"error": str(e)}
 
         def _json(self, obj):
             self._send(200, "application/json", json.dumps(obj).encode())
