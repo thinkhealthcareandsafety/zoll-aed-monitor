@@ -2,6 +2,22 @@
 # Render dashboard > New > Blueprint > pick this repository. Then fill the variables marked sync: false.
 # See "Host it on Render" in docs/central-server.md.
 services:
+  # ZOLL camera trainer page (no disk, nothing stored): the Pi's zollremote.py connects out to it. See docs/zoll-camera-training.md.
+  - type: web
+    name: zoll-trainer
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: python3 -m compileall -q zollrelay.py
+    startCommand: python3 zollrelay.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: ZOLL_PI_TOKEN
+        sync: false              # long random secret, also set on the Pi (16+ characters)
+      - key: ZOLL_PASSWORD
+        sync: false              # browser password for user "zoll" (8+ characters)
   - type: web
     name: aed-central
     runtime: python

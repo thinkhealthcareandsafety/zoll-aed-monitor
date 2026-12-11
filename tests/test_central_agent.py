@@ -177,6 +177,30 @@ class ScheduledReportTests(AgentCase):
         self.assertEqual(self.stored(), 3)
         self.assertEqual(self.db.q("SELECT 1 FROM alerts WHERE rule='aed_status' AND state!='resolved'"), [])
 
+    def _start_with(self, cfg):
+        self.api("PUT", "/api/cabinets/%d" % self.cab, {"config": cfg})
+        self.t = (T0 // 1800) * 1800 + 1800
+        self.advance(1)                                # first report: the cabinet receives the setting
+        self.advance(1)
+        return self.stored()
+
+    def test_urgent_push_off_waits_for_the_scheduled_report(self):
+        n = self._start_with({"urgent_push": {"enabled": False}})
+        self.mon.status, self.mon.detail = "ATTENTION", "Red flash"
+        self.advance(300)                              # a fault, but this cabinet may wait for its next report
+        self.assertEqual(self.stored(), n)
+        self.t += 1500
+        self.advance(1)                                # the scheduled report carries it
+        self.assertEqual(self.stored(), n + 1)
+        self.assertEqual(len(self.db.q("SELECT 1 FROM alerts WHERE rule='aed_status' AND state='open'")), 1)
+
+    def test_urgent_gap_is_configurable(self):
+        n = self._start_with({"urgent_push": {"min_gap_seconds": 20}})
+        self.mon.status, self.mon.detail = "ATTENTION", "Red flash"
+        self.advance(10)
+        self.mon.status = "READY"
+        self.advance(30)                               # 20 s gap, not the default 120 s
+        self.assertEqual(self.stored(), n + 2)
 
 class OfflineBufferTests(AgentCase):
     def test_offline_reports_are_kept_and_uploaded_in_order_when_back(self):

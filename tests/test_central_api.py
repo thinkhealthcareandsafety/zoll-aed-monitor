@@ -179,6 +179,8 @@ class ApiTests(CentralCase):
     def test_config_validation_unit(self):
         self.assertEqual(devconfig.validate({"report_minutes": 30}), [])
         self.assertTrue(devconfig.validate({"report_minutes": 1}))
+        self.assertEqual(devconfig.validate({"urgent_push": {"enabled": False, "min_gap_seconds": 60, "door": False}}), [])
+        self.assertTrue(devconfig.validate({"urgent_push": {"min_gap_seconds": 1}}))
         self.assertTrue(devconfig.validate({"capture": {"triggers": {"beep": {"enabled": "yes"}}}}))
 
 

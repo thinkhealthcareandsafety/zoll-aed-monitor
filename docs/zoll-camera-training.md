@@ -68,6 +68,20 @@ Then the usual confirm time (Settings > Detection > Confirm time, 20 s) applies 
 
 Not done yet: Central shows the same status codes with its Defibtech titles (for example "Flash colour unclear" for an unreadable window), the dashboard's status guide still describes the Defibtech light, the AED type cannot be set from Central, and the beep detector is still tuned for the Defibtech chirp (the ZOLL low-battery beep must be recorded first).
 
+## Teach it from anywhere (Render trainer page)
+The Pi connects **out** to a small page on Render, so you teach it from any browser with no VPN or port forwarding. The picture and your clicks go through Render; the close-ups and the rule stay on the Pi.
+
+1. **Render:** Dashboard > New > Blueprint > this repository, deploy the `zoll-trainer` service (free plan). Set `ZOLL_PI_TOKEN` (a long random secret, 16+ characters) and `ZOLL_PASSWORD` (8+ characters).
+2. **Pi:** `cd ~/aed-monitor && git pull`, then
+   ```bash
+   export ZOLL_URL=https://zoll-trainer.onrender.com ZOLL_PI_TOKEN=<same secret>
+   python3 zollremote.py --stop-monitor
+   ```
+3. **Browser:** open the Render URL (user `zoll`, your password). Drag a box round the status window > *Save box*. Show the tick on the ZOLL > *Record TICK* (press again to stop); take the batteries out for *Record X*; cover the window for *Record BLANK*. Record in every light, then *Learn*. The right side then shows READY / NOT READY live.
+4. Ctrl+C on the Pi ends it and starts the monitor again; then continue at step 5 above.
+
+The free Render plan sleeps when idle: the first page load can take a minute.
+
 ## Send me
 The output of `fit`, a few lines of `live`, and `find_preview.jpg`. If something is read wrong, also the close-ups it named. With those I can build the ZOLL detector into the monitor.
 

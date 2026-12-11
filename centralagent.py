@@ -47,7 +47,7 @@ SAFE_STATUS_OK = {"READY", "STARTING", "FINDING"}
 LEVEL_BAD = {"warning", "critical"}
 
 DEFAULT_REMOTE = {
-    "report_minutes": 30, "command_poll_seconds": 0, "live_poll_seconds": 60,
+    "report_minutes": 30, "urgent_push": {"enabled": True, "min_gap_seconds": URGENT_GAP, "door": True}, "command_poll_seconds": 0, "live_poll_seconds": 60,
     "capture": {"schedule": {"enabled": False, "interval_minutes": 30, "duration_seconds": 120, "offset_minutes": 0, "fps": 1.0},
                 "triggers": {"beep": {"enabled": True, "min_beeps": 1, "window_seconds": 120, "clip_seconds": 30},
                              "loud_noise": {"enabled": False, "rms_threshold": 4000, "clip_seconds": 30},
@@ -736,14 +736,18 @@ class CentralAgent:
         """True when the AED status or the door changed and the minimum gap since the last urgent push has passed.
         A change that arrives inside the gap is remembered and pushed as soon as the gap is over."""
         m = self.mon
-        door = (getattr(m, "door", {}) or {}).get("state")
+        up = self.cfg["urgent_push"]
+        door = (getattr(m, "door", {}) or {}).get("state") if up["door"] else None
         if self.prev_status is None:                       # first look: nothing to compare with
             self.prev_status, self.prev_door = m.status, door
             return False
         if (m.status, door) != (self.prev_status, self.prev_door):
             self.prev_status, self.prev_door = m.status, door
             self.urgent_pending = m.status not in ("STARTING", "FINDING") or self.urgent_pending
-        if self.urgent_pending and now - self.last_urgent >= URGENT_GAP:
+        if not up["enabled"]:                              # only the scheduled report carries changes
+            self.urgent_pending = False
+            return False
+        if self.urgent_pending and now - self.last_urgent >= up["min_gap_seconds"]:
             self.urgent_pending, self.last_urgent = False, now
             return True
         return False

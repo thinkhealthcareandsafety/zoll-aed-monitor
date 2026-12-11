@@ -5,7 +5,8 @@ let SITES = [], CABS = [], GROUPS = [], ORG = null, TABS = null;
 
 // Settings that can be pushed to a cabinet. A blank field means "inherit from the level above".
 const FIELDS = [
-  ["Reporting", [["report_minutes", "Report every (minutes)", "n"], ["command_poll_seconds", "Check for commands every (seconds, 0 = with the report)", "n"],
+  ["Reporting", [["report_minutes", "Report every (minutes) when all is normal", "n"], ["urgent_push.enabled", "Send a fault at once (status change), without waiting for the next report", "b"],
+    ["urgent_push.min_gap_seconds", "Shortest time between such immediate sends (seconds)", "n"], ["urgent_push.door", "Door opened/closed also sends at once", "b"], ["command_poll_seconds", "Check for commands every (seconds, 0 = with the report)", "n"],
     ["live_poll_seconds", "Quick check while someone has the cabinet open (seconds, 0 = off)", "n"]]],
   ["Live camera", [["live_picture.enabled", "Allow “View Live Camera” (pictures leave the cabinet only while someone watches, 30 s at a time)", "b"]]],
   ["Scheduled clips", [["capture.schedule.enabled", "Scheduled clips", "b"], ["capture.schedule.interval_minutes", "Every (minutes)", "n"],
