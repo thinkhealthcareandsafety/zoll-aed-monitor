@@ -65,7 +65,11 @@ function viewNotify(p) {
       field("w_mail", "E-mail recipients", mail, o.smtp_configured ? "Separate addresses with commas." : "E-mail needs the SMTP section in central_config.json on the server."),
       field("w_url", "Webhook address", url, "Receives each alert as JSON. Must start with https://."), field("w_sev", "Send alerts of", sev),
       field("w_rep", "Repeat unacknowledged critical alerts every (hours)", rep, "0 = never repeat."), field("w_grace", "Grace before a report counts as late (minutes)", grace)),
-      h("label", { class: "check" }, rec, "Also notify when an alert clears")),
+      h("label", { class: "check" }, rec, "Also notify when an alert clears"),
+      h("div", { class: "formfoot" }, h("button", { type: "button", onclick: guard(null, async () => {
+        const r = await api("POST", "/api/org/notify-test", { emails: mail.value.split(",").map((v) => v.trim()).filter(Boolean), webhook_url: url.value.trim() });
+        if (r.errors.length) toast("Test failed: " + r.errors.join("; "), "err"); else toast("Test sent (" + r.sent.join(" and ") + "). Check the inbox, and Spam.");
+      }) }, "Send test message (not saved)"))),
     apply: (x) => { Object.assign(x.notify, { webhook_url: url.value.trim(), emails: mail.value.split(",").map((v) => v.trim()).filter(Boolean), min_severity: sev.value,
       repeat_hours: Number(rep.value), send_recovery: rec.checked }); x.offline_grace_minutes = Number(grace.value); } };
   });

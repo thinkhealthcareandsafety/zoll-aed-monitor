@@ -7,7 +7,7 @@ import secrets
 import time
 import urllib.parse
 
-from . import alerts, dashboard, devconfig, ingest, live, security
+from . import alerts, dashboard, devconfig, ingest, live, notify, security
 from .db import audit, jloads, org_settings, DEFAULT_ORG_SETTINGS, _merge
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -208,6 +208,7 @@ class App:
         r("PUT", "/api/alert-rules", self.rules_put, "admin")
         r("GET", "/api/org/settings", self.org_get, "admin")
         r("PUT", "/api/org/settings", self.org_put, "admin")
+        r("POST", "/api/org/notify-test", self.notify_test, "admin")
         r("GET", "/api/users", self.users, "admin")
         r("POST", "/api/users", self.user_create, "admin")
         r("PUT", r"/api/users/(\d+)", self.user_update, "admin")
@@ -675,6 +676,34 @@ class App:
         o = self.db.one("SELECT * FROM organisations WHERE id=?", (org,))
         return {"name": o["name"], "settings": org_settings(self.db, org), "default_config": jloads(o["default_config_json"]),
                 "config_defaults": devconfig.DEFAULTS, "smtp_configured": bool(self.cfg["smtp"].get("host"))}
+
+    def notify_test(self, ctx, d):
+        """Send one test message now, to the addresses and webhook typed in the form (saved or not), and report what happened."""
+        emails, url = d.get("emails") or [], (d.get("webhook_url") or "").strip()
+        need(isinstance(emails, list) and len(emails) <= 10 and all(isinstance(e, str) and "@" in e and len(e) < 200 for e in emails),
+             "Bad e-mail list.")
+        need(not url or url.startswith("https://"), "The webhook must be an https:// address.")
+        need(emails or url, "Enter an e-mail address or a webhook address first.")
+        last = getattr(self, "_notify_test_at", 0)
+        need(ctx["now"] - last >= 5, "Please wait a few seconds between tests.", 429)
+        self._notify_test_at = ctx["now"]
+        payload = {"kind": "test", "alert_id": 0, "severity": "info", "title": "Test message from AED Central",
+                   "detail": "If you can read this, alerts will reach you here.", "cabinet": "-", "site": "-", "rule": "test",
+                   "opened_at": ctx["now"], "state": "test"}
+        sent, errors = [], []
+        for name, ok in (("e-mail", emails), ("webhook", url)):
+            if not ok:
+                continue
+            try:
+                if name == "e-mail":
+                    notify._send_mail(self.cfg["smtp"], emails, payload)
+                else:
+                    notify._post_webhook(url, payload)
+                sent.append(name)
+            except Exception as e:                                # the reason is shown to the administrator
+                errors.append("%s: %s" % (name, str(e)[:200] or type(e).__name__))
+        self.log(ctx, "org.notify_test", "org", ctx["user"]["org_id"], None, {"sent": sent, "errors": errors})
+        return {"ok": not errors, "sent": sent, "errors": errors}
 
     def org_put(self, ctx, d):
         org = ctx["user"]["org_id"]

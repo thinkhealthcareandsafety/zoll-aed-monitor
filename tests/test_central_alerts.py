@@ -133,6 +133,26 @@ class AlertTests(CentralCase):
         self.assertNotEqual(self.active("aed_status")[0]["id"], aid)
 
     # ---------- notifications ----------
+    def test_send_test_message_reports_success_and_the_reason_for_failure(self):
+        from unittest import mock
+        from central import notify
+        body = {"emails": ["me@a.test"], "webhook_url": ""}
+        with mock.patch.object(notify, "_send_mail") as m:
+            r = self.api("POST", "/api/org/notify-test", body)
+            self.assertEqual((r["ok"], r["sent"], r["errors"]), (True, ["e-mail"], []))
+            self.assertEqual(m.call_args[0][1], ["me@a.test"])
+        with mock.patch.object(notify, "_send_mail", side_effect=OSError("SMTP is not configured on the server")):
+            r = self.api("POST", "/api/org/notify-test", body, now=T0 + 60)
+            self.assertFalse(r["ok"])
+            self.assertIn("SMTP is not configured", r["errors"][0])
+        self.api("POST", "/api/org/notify-test", {"emails": [], "webhook_url": ""}, now=T0 + 120, expect=400)
+        self.api("POST", "/api/org/notify-test", {"emails": [], "webhook_url": "http://x"}, now=T0 + 180, expect=400)
+        with mock.patch.object(notify, "_send_mail"):
+            self.api("POST", "/api/org/notify-test", body, now=T0 + 200)
+            self.api("POST", "/api/org/notify-test", body, now=T0 + 201, expect=429)       # too soon after the last one
+        self.add_user("viewer2@a.test", "viewer")
+        self.api("POST", "/api/org/notify-test", body, as_user="viewer2@a.test", now=T0 + 300, expect=403)
+
     def test_notifications_are_queued_delivered_and_retried(self):
         s = self.api("GET", "/api/org/settings")["settings"]
         s["notify"]["webhook_url"] = "https://hooks.example.test/x"
